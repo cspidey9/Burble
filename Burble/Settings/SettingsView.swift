@@ -1,0 +1,323 @@
+import ServiceManagement
+import SwiftUI
+import BurbleCore
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
+            VocabularySettings().tabItem { Label("Vocabulary", systemImage: "character.book.closed") }
+            CleanupSettings().tabItem { Label("AI Cleanup", systemImage: "sparkles") }
+            MeetingSettings().tabItem { Label("Meetings", systemImage: "phone") }
+            PermissionSettings().tabItem { Label("Permissions", systemImage: "lock.shield") }
+        }
+        .frame(width: 560, height: 440)
+    }
+}
+
+// MARK: - General
+
+private struct GeneralSettings: View {
+    @Environment(AppController.self) private var controller
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var modelDraft = ""
+
+    var body: some View {
+        @Bindable var prefs = controller.preferences
+        Form {
+            Section {
+                LabeledContent("Status", value: controller.status.title)
+                Toggle("Dictation enabled", isOn: Binding(
+                    get: { prefs.isEnabled },
+                    set: { controller.setEnabled($0) }
+                ))
+            }
+            Section("Hotkey") {
+                Picker("Dictation key", selection: $prefs.hotkeyTrigger) {
+                    ForEach(HotkeyTrigger.allCases) { Text($0.label).tag($0) }
+                }
+                Text("Hold to talk, release to paste. Double-tap to lock recording on, then tap once to stop.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if prefs.hotkeyTrigger == .fn {
+                    Text("Set System Settings › Keyboard › “Press 🌐 key to” to “Do Nothing” so the emoji picker doesn't open.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("Output") {
+                Toggle("Add a space after each dictation", isOn: $prefs.addTrailingSpace)
+                Toggle("Play start/stop sounds", isOn: $prefs.playSounds)
+                Toggle("Launch at login", isOn: $launchAtLogin)
+                    .onChange(of: launchAtLogin) { _, enabled in setLaunchAtLogin(enabled) }
+            }
+            Section("Speech model") {
+                TextField("WhisperKit model", text: $modelDraft)
+                    .onAppear { modelDraft = prefs.whisperModel }
+                HStack {
+                    Button("Use default") { modelDraft = Preferences.defaultWhisperModel }
+                    Spacer()
+                    Button("Load model") {
+                        prefs.whisperModel = modelDraft.trimmingCharacters(in: .whitespaces)
+                        controller.loadModel()
+                    }
+                    .disabled(modelDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                Text("Downloaded from Hugging Face on first use, then runs fully offline.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: prefs.hotkeyTrigger) { _, _ in controller.applyPreferences() }
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+        }
+    }
+}
+
+// MARK: - Vocabulary
+
+private struct VocabularySettings: View {
+    @Environment(AppController.self) private var controller
+    @State private var newTerm = ""
+    @State private var newHeard = ""
+    @State private var newWritten = ""
+
+    var body: some View {
+        let store = controller.vocabularyStore
+        Form {
+            Section {
+                HStack {
+                    TextField("Add a word, name or acronym", text: $newTerm)
+                        .onSubmit(addTerm)
+                    Button("Add", action: addTerm).disabled(newTerm.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                ForEach(store.vocabulary.terms, id: \.self) { term in
+                    HStack {
+                        Text(term)
+                        Spacer()
+                        Button(role: .destructive) {
+                            store.vocabulary.terms.removeAll { $0 == term }
+                        } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                Text("Dictionary")
+            } footer: {
+                Text("Steers recognition toward these spellings and fixes their capitalization.")
+            }
+
+            Section {
+                HStack {
+                    TextField("When I say…", text: $newHeard)
+                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                    TextField("write…", text: $newWritten).onSubmit(addRule)
+                    Button("Add", action: addRule)
+                        .disabled(newHeard.trimmingCharacters(in: .whitespaces).isEmpty
+                                  || newWritten.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                ForEach(store.vocabulary.rules) { rule in
+                    HStack {
+                        Text(rule.heard)
+                        Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                        Text(rule.written).bold()
+                        Spacer()
+                        Button(role: .destructive) {
+                            store.vocabulary.rules.removeAll { $0.id == rule.id }
+                        } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                Text("Replacements")
+            } footer: {
+                Text("Whole-word, case-insensitive. Example: “burble app” → “Burble”.")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func addTerm() {
+        controller.vocabularyStore.addTerm(newTerm)
+        newTerm = ""
+    }
+
+    private func addRule() {
+        controller.vocabularyStore.addRule(heard: newHeard, written: newWritten)
+        newHeard = ""
+        newWritten = ""
+    }
+}
+
+// MARK: - Cleanup
+
+private struct CleanupSettings: View {
+    @Environment(AppController.self) private var controller
+    @State private var apiKeyDraft = ""
+    @State private var hasSavedKey = KeychainStore.anthropicAPIKey != nil
+
+    var body: some View {
+        @Bindable var prefs = controller.preferences
+        Form {
+            Section {
+                Picker("Cleanup", selection: $prefs.cleanupMode) {
+                    ForEach(CleanupMode.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                Text("Removes filler words, fixes punctuation and applies self-corrections (“3, no wait, 4pm” → “4 p.m.”). If cleanup fails or takes over 6 seconds, the raw transcript is pasted instead.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            if prefs.cleanupMode == .local {
+                Section("On-device") {
+                    if let reason = AppleFoundationCleanup.unavailableReason {
+                        Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    } else {
+                        Label("Apple's on-device model is ready. Nothing leaves your Mac.", systemImage: "checkmark.circle")
+                            .foregroundStyle(.green)
+                    }
+                }
+            }
+
+            if prefs.cleanupMode == .claude {
+                Section("Claude") {
+                    Picker("Model", selection: $prefs.claudeModel) {
+                        ForEach(ClaudeMessages.availableModels, id: \.self) { Text($0).tag($0) }
+                    }
+                    HStack {
+                        SecureField(hasSavedKey ? "API key saved in Keychain" : "Anthropic API key", text: $apiKeyDraft)
+                        Button("Save") {
+                            KeychainStore.anthropicAPIKey = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            apiKeyDraft = ""
+                            hasSavedKey = KeychainStore.anthropicAPIKey != nil
+                        }
+                        .disabled(apiKeyDraft.isEmpty)
+                        if hasSavedKey {
+                            Button("Remove", role: .destructive) {
+                                KeychainStore.anthropicAPIKey = nil
+                                hasSavedKey = false
+                            }
+                        }
+                    }
+                    Text("Only the transcript text is sent to Anthropic, never audio. Haiku is the fastest choice.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            if let notice = controller.cleanupNotice {
+                Section {
+                    Label(notice, systemImage: "info.circle").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Meetings
+
+private struct MeetingSettings: View {
+    @Environment(AppController.self) private var controller
+    @State private var newName = ""
+    @State private var newBundleID = ""
+    @State private var liveInputs: [String] = []
+
+    var body: some View {
+        @Bindable var prefs = controller.preferences
+        Form {
+            Section {
+                if let app = controller.statusModel.meetingAppName {
+                    Label("\(app) is in a call\(controller.meetingOverride ? " (override on)" : "")",
+                          systemImage: "phone.fill")
+                } else {
+                    Label("No call detected", systemImage: "phone")
+                }
+            } footer: {
+                Text("Dictation pauses while one of these apps is using the microphone, and resumes when the call ends. Use “Use anyway during this call” in the menu to override.")
+            }
+
+            Section("Pause dictation during calls in") {
+                ForEach(prefs.watchedApps) { app in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(app.name)
+                            Text(app.bundleID).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(role: .destructive) {
+                            prefs.watchedApps.removeAll { $0.id == app.id }
+                        } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                HStack {
+                    TextField("Name", text: $newName)
+                    TextField("Bundle ID (e.g. us.zoom.xos)", text: $newBundleID)
+                    Button("Add") {
+                        let id = newBundleID.trimmingCharacters(in: .whitespaces)
+                        let name = newName.trimmingCharacters(in: .whitespaces)
+                        guard !id.isEmpty, !prefs.watchedApps.contains(where: { $0.bundleID == id }) else { return }
+                        prefs.watchedApps.append(WatchedApp(name: name.isEmpty ? id : name, bundleID: id))
+                        newName = ""
+                        newBundleID = ""
+                    }
+                }
+                Button("Reset to Teams only") { prefs.watchedApps = MeetingPolicy.defaultWatchedApps }
+            }
+
+            Section("Troubleshooting") {
+                Button("Show apps using the microphone now") {
+                    liveInputs = controller.currentAudioInputApps()
+                }
+                if !liveInputs.isEmpty {
+                    ForEach(liveInputs, id: \.self) { Text($0).font(.system(.caption, design: .monospaced)) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: prefs.watchedApps) { _, _ in controller.applyPreferences() }
+    }
+}
+
+// MARK: - Permissions
+
+private struct PermissionSettings: View {
+    @Environment(AppController.self) private var controller
+
+    var body: some View {
+        let p = controller.permissions
+        Form {
+            Section {
+                row("Microphone", "Record your voice.", granted: p.microphone, pane: .microphone)
+                row("Accessibility", "Paste text into other apps.", granted: p.accessibility, pane: .accessibility)
+                row("Input Monitoring", "Notice the dictation key in any app.", granted: p.inputMonitoring, pane: .inputMonitoring)
+            } footer: {
+                Text("If you rebuild Burble in Xcode and the hotkey stops working, remove Burble from these lists and add it again.")
+            }
+            Section {
+                Button("Check again") { controller.refreshPermissions() }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { controller.refreshPermissions() }
+    }
+
+    private func row(_ title: String, _ detail: String, granted: Bool, pane: Permissions.Pane) -> some View {
+        HStack {
+            Image(systemName: granted ? "checkmark.circle.fill" : "xmark.circle")
+                .foregroundStyle(granted ? .green : .red)
+            VStack(alignment: .leading) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !granted {
+                Button("Open Settings") { Permissions.openSettings(pane) }
+            }
+        }
+    }
+}

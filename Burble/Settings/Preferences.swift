@@ -1,0 +1,95 @@
+import CoreGraphics
+import Foundation
+import Observation
+import BurbleCore
+
+/// The key you hold to dictate. Modifier-only keys never type a character, so
+/// holding one cannot leak stray text into the app you are dictating into.
+enum HotkeyTrigger: String, CaseIterable, Identifiable, Codable {
+    case rightOption
+    case rightCommand
+    case rightControl
+    case fn
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .rightOption: return "Right Option (⌥)"
+        case .rightCommand: return "Right Command (⌘)"
+        case .rightControl: return "Right Control (⌃)"
+        case .fn: return "Fn / Globe (🌐)"
+        }
+    }
+
+    /// Virtual key code reported in `flagsChanged` events.
+    var keyCode: Int64 {
+        switch self {
+        case .rightOption: return 61
+        case .rightCommand: return 54
+        case .rightControl: return 62
+        case .fn: return 63
+        }
+    }
+
+    /// Whether this specific key is down. Right-side modifiers are checked with
+    /// device-dependent bits so the left-hand key never triggers dictation.
+    func isPressed(in flags: CGEventFlags) -> Bool {
+        let raw = flags.rawValue
+        switch self {
+        case .rightOption: return raw & 0x0000_0040 != 0   // NX_DEVICERALTKEYMASK
+        case .rightCommand: return raw & 0x0000_0010 != 0  // NX_DEVICERCMDKEYMASK
+        case .rightControl: return raw & 0x0000_2000 != 0  // NX_DEVICERCTLKEYMASK
+        case .fn: return flags.contains(.maskSecondaryFn)
+        }
+    }
+}
+
+/// User settings, persisted in UserDefaults. (The Claude API key lives in the Keychain.)
+@Observable
+final class Preferences {
+    static let defaultWhisperModel = "openai_whisper-large-v3-v20240930_turbo_632MB"
+
+    private enum Key {
+        static let isEnabled = "isEnabled"
+        static let hotkeyTrigger = "hotkeyTrigger"
+        static let cleanupMode = "cleanupMode"
+        static let claudeModel = "claudeModel"
+        static let whisperModel = "whisperModel"
+        static let playSounds = "playSounds"
+        static let addTrailingSpace = "addTrailingSpace"
+        static let watchedApps = "watchedApps"
+    }
+
+    @ObservationIgnored private let defaults: UserDefaults
+
+    var isEnabled: Bool { didSet { defaults.set(isEnabled, forKey: Key.isEnabled) } }
+    var hotkeyTrigger: HotkeyTrigger { didSet { defaults.set(hotkeyTrigger.rawValue, forKey: Key.hotkeyTrigger) } }
+    var cleanupMode: CleanupMode { didSet { defaults.set(cleanupMode.rawValue, forKey: Key.cleanupMode) } }
+    var claudeModel: String { didSet { defaults.set(claudeModel, forKey: Key.claudeModel) } }
+    var whisperModel: String { didSet { defaults.set(whisperModel, forKey: Key.whisperModel) } }
+    var playSounds: Bool { didSet { defaults.set(playSounds, forKey: Key.playSounds) } }
+    var addTrailingSpace: Bool { didSet { defaults.set(addTrailingSpace, forKey: Key.addTrailingSpace) } }
+    var watchedApps: [WatchedApp] {
+        didSet { defaults.set(try? JSONEncoder().encode(watchedApps), forKey: Key.watchedApps) }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        defaults.register(defaults: [
+            Key.isEnabled: true,
+            Key.playSounds: true,
+            Key.addTrailingSpace: true,
+        ])
+        isEnabled = defaults.bool(forKey: Key.isEnabled)
+        hotkeyTrigger = defaults.string(forKey: Key.hotkeyTrigger).flatMap(HotkeyTrigger.init(rawValue:)) ?? .rightOption
+        cleanupMode = defaults.string(forKey: Key.cleanupMode).flatMap(CleanupMode.init(rawValue:)) ?? .off
+        claudeModel = defaults.string(forKey: Key.claudeModel) ?? ClaudeMessages.defaultModel
+        whisperModel = defaults.string(forKey: Key.whisperModel) ?? Self.defaultWhisperModel
+        playSounds = defaults.bool(forKey: Key.playSounds)
+        addTrailingSpace = defaults.bool(forKey: Key.addTrailingSpace)
+        watchedApps = defaults.data(forKey: Key.watchedApps)
+            .flatMap { try? JSONDecoder().decode([WatchedApp].self, from: $0) }
+            ?? MeetingPolicy.defaultWatchedApps
+    }
+}

@@ -1,0 +1,83 @@
+# Burble
+
+A personal dictation app for macOS that lives in the menu bar. Hold a key, speak, and the text is typed wherever your cursor is. Speech recognition runs on your Mac.
+
+Inspired by Handy and Wispr Flow.
+
+## Features
+
+- **Hold-to-talk hotkey**: hold Right Option (configurable) to dictate, release to paste. **Double-tap** to lock recording on, then tap once to stop.
+- **Menu bar status**: the icon shows ready / listening / transcribing / paused-for-call / off. Turn dictation on and off from the menu (⌘D).
+- **On-device speech-to-text**: WhisperKit with Whisper large-v3 turbo, on the Neural Engine. Works offline.
+- **Word memory**: a dictionary of names and jargon (used to steer Whisper and to fix capitalization), plus "when I say X, write Y" replacement rules.
+- **Teams call detection**: dictation pauses automatically while Microsoft Teams has the microphone open, and resumes when the call ends. The menu offers "Use anyway during this call". More apps (Zoom, Meet…) can be added in Settings › Meetings.
+- **Optional AI cleanup**: Off, on-device (Apple Intelligence), or Claude API. Removes "um"s, fixes punctuation, and applies self-corrections. If cleanup fails or is slow, the raw text is pasted instead.
+
+## Requirements
+
+- macOS 26 (Tahoe) on Apple Silicon
+- Xcode 26
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
+
+## Build and run
+
+```bash
+git clone https://github.com/cspidey9/Burble.git && cd Burble
+```
+
+```bash
+xcodegen generate
+```
+
+```bash
+open Burble.xcodeproj
+```
+
+In Xcode: select the **Burble** target › *Signing & Capabilities* › choose your personal team, then press ⌘R.
+
+On first launch:
+
+1. Allow **Microphone** access.
+2. Allow **Accessibility** (System Settings › Privacy & Security). This is needed to paste.
+3. Allow **Input Monitoring** if asked. This is needed to see the hotkey in other apps.
+4. Wait for the menu bar icon to change from ⬇︎ (downloading the ~630 MB model, first launch only) to the waveform.
+
+Signing with your own team keeps permissions stable between rebuilds. With ad-hoc signing, macOS forgets them on every build.
+
+## Run the unit tests
+
+The logic (hotkey timing, vocabulary, status rules, meeting detection, Claude request/response handling) lives in the `BurbleCore` package and is tested without a microphone:
+
+```bash
+cd BurbleCore && swift test
+```
+
+## Project layout
+
+```
+project.yml            XcodeGen spec (the .xcodeproj is generated, not committed)
+BurbleCore/            Platform-independent logic + unit tests
+Burble/
+  App/                 App entry, menu, AppController (the dictation pipeline)
+  Hotkey/              CGEventTap key monitor
+  Audio/               Microphone capture (16 kHz mono) and the floating HUD
+  Transcription/       WhisperKit engine
+  Cleanup/             Apple Foundation Models and Claude cleanup providers
+  Vocabulary/          Word-memory storage
+  Insertion/           Clipboard + ⌘V paste with clipboard restore
+  Meetings/            CoreAudio "who has the mic" detector
+  Settings/            Preferences and the Settings window
+  Support/             Permissions and Keychain helpers
+```
+
+## Privacy
+
+- Audio never leaves your Mac. It's held in memory only while transcribing and is never written to disk.
+- Your vocabulary is stored at `~/Library/Application Support/Burble/vocabulary.json`.
+- With Claude cleanup on, only the transcript **text** is sent to the Anthropic API. The API key is stored in your Keychain.
+
+## Roadmap
+
+- Searchable dictation history (kept on the Mac, auto-deleted after 30 days)
+- Learn corrections from edits you make right after a paste
+- Microphone picker; per-app styles (casual in Slack, formal in Mail)

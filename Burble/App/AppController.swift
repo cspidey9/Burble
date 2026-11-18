@@ -1,0 +1,277 @@
+import AppKit
+import Observation
+import UserNotifications
+import BurbleCore
+
+/// Owns every service and runs the dictation pipeline:
+/// hotkey → record → transcribe → vocabulary → (cleanup) → paste.
+@MainActor
+@Observable
+final class AppController {
+    static let shared = AppController()
+
+    let preferences = Preferences()
+    let vocabularyStore = VocabularyStore()
+
+    private(set) var statusModel = StatusModel()
+    private(set) var lastTranscript: String?
+    private(set) var permissions = Permissions.snapshot()
+    private(set) var hotkeyActive = false
+    /// Non-fatal note about the last cleanup attempt (e.g. "no API key"), shown in Settings.
+    private(set) var cleanupNotice: String?
+
+    var status: DictationStatus { statusModel.status }
+
+    @ObservationIgnored private let hotkeyMonitor = HotkeyMonitor()
+    @ObservationIgnored private let recorder = AudioRecorder()
+    @ObservationIgnored private let meetingDetector = MeetingDetector()
+    @ObservationIgnored private let hud = RecordingHUD()
+    @ObservationIgnored private var engine: WhisperKitEngine?
+    @ObservationIgnored private var permissionTimer: Timer?
+    @ObservationIgnored private var started = false
+
+    private init() {}
+
+    // MARK: - Lifecycle
+
+    func start() {
+        guard !started else { return }
+        started = true
+
+        statusModel.isEnabled = preferences.isEnabled
+        hotkeyMonitor.trigger = preferences.hotkeyTrigger
+        hotkeyMonitor.onAction = { [weak self] action in self?.handle(action) }
+        recorder.onLevel = { [weak self] level in
+            MainActor.assumeIsolated { self?.hud.model.level = level }
+        }
+
+        meetingDetector.watchedApps = preferences.watchedApps
+        meetingDetector.onChange = { [weak self] app in self?.meetingChanged(app) }
+        meetingDetector.start()
+
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+        Task {
+            _ = await Permissions.requestMicrophone()
+            refreshPermissions()
+        }
+        startHotkeyWhenPermitted()
+        loadModel()
+    }
+
+    /// Re-applies settings that services hold a copy of. Called from Settings.
+    func applyPreferences() {
+        if hotkeyMonitor.trigger != preferences.hotkeyTrigger {
+            hotkeyMonitor.trigger = preferences.hotkeyTrigger
+        }
+        if meetingDetector.watchedApps != preferences.watchedApps {
+            meetingDetector.watchedApps = preferences.watchedApps
+        }
+    }
+
+    func loadModel() {
+        statusModel.modelReady = false
+        statusModel.lastError = nil
+        let engine = WhisperKitEngine(modelName: preferences.whisperModel)
+        self.engine = engine
+        Task {
+            do {
+                try await engine.load()
+                guard self.engine === engine else { return } // superseded by a newer load
+                statusModel.modelReady = true
+            } catch {
+                guard self.engine === engine else { return }
+                statusModel.lastError = "Speech model failed to load: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func refreshPermissions() {
+        permissions = Permissions.snapshot()
+    }
+
+    private func startHotkeyWhenPermitted() {
+        if hotkeyMonitor.start() {
+            hotkeyActive = true
+            return
+        }
+        Permissions.promptAccessibility()
+        Permissions.requestInputMonitoring()
+        permissionTimer?.invalidate()
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.refreshPermissions()
+                if self.hotkeyMonitor.start() {
+                    self.hotkeyActive = true
+                    self.permissionTimer?.invalidate()
+                    self.permissionTimer = nil
+                }
+            }
+        }
+    }
+
+    // MARK: - Menu actions
+
+    func setEnabled(_ enabled: Bool) {
+        preferences.isEnabled = enabled
+        statusModel.isEnabled = enabled
+        if !enabled { abortRecording() }
+    }
+
+    var meetingOverride: Bool { statusModel.meetingOverride }
+
+    func setMeetingOverride(_ on: Bool) {
+        statusModel.setMeetingOverride(on)
+    }
+
+    func pasteLastTranscript() {
+        guard let text = lastTranscript else { return }
+        // Let the menu close and focus return to the previous app first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            TextInserter.insert(text)
+        }
+    }
+
+    /// Apps capturing audio right now. Shown in Settings to help find bundle IDs.
+    func currentAudioInputApps() -> [String] {
+        MeetingDetector.audioClientProcesses()
+            .filter(\.isRunningInput)
+            .map(\.bundleID)
+    }
+
+    // MARK: - Pipeline
+
+    private func handle(_ action: HotkeyAction) {
+        switch action {
+        case .startRecording: beginRecording()
+        case .lockedOn: if statusModel.phase == .recording { hud.model.mode = .locked }
+        case .cancelRecording: abortRecording()
+        case .stopAndTranscribe: finishRecording()
+        }
+    }
+
+    private func beginRecording() {
+        guard statusModel.canStartDictation else { return }
+        do {
+            try recorder.start()
+        } catch {
+            statusModel.lastError = "Microphone: \(error.localizedDescription)"
+            return
+        }
+        statusModel.lastError = nil
+        statusModel.phase = .recording
+        playSound("Tink")
+        hud.show(mode: .recording)
+    }
+
+    private func abortRecording() {
+        hotkeyMonitor.resetGesture()
+        guard statusModel.phase == .recording else { return }
+        _ = recorder.stop()
+        statusModel.phase = .idle
+        hud.hide()
+    }
+
+    private func finishRecording() {
+        guard statusModel.phase == .recording else { return }
+        let samples = recorder.stop()
+        playSound("Pop")
+
+        guard let engine, !AudioAnalysis.isLikelySilence(samples) else {
+            statusModel.phase = .idle
+            hud.hide()
+            return
+        }
+
+        statusModel.phase = .transcribing
+        hud.model.mode = .processing
+
+        let vocabulary = vocabularyStore.vocabulary
+        let prompt = PromptBuilder.whisperPrompt(for: vocabulary)
+        let provider = makeCleanupProvider()
+
+        Task {
+            defer {
+                self.statusModel.phase = .idle
+                self.hud.hide()
+            }
+            do {
+                let raw = try await engine.transcribe(samples, prompt: prompt)
+                var text = VocabularyProcessor.process(TranscriptFilter.clean(raw), vocabulary: vocabulary)
+                guard !text.isEmpty else { return }
+
+                if let provider {
+                    self.statusModel.phase = .cleaning
+                    text = await self.clean(text, with: provider, vocabulary: vocabulary)
+                }
+                if self.preferences.addTrailingSpace { text += " " }
+
+                self.lastTranscript = text
+                self.statusModel.lastError = nil
+                TextInserter.insert(text)
+            } catch {
+                self.statusModel.lastError = "Transcription failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func makeCleanupProvider() -> CleanupProvider? {
+        switch preferences.cleanupMode {
+        case .off:
+            cleanupNotice = nil
+            return nil
+        case .local:
+            guard AppleFoundationCleanup.isAvailable else {
+                cleanupNotice = AppleFoundationCleanup.unavailableReason
+                return nil
+            }
+            cleanupNotice = nil
+            return AppleFoundationCleanup()
+        case .claude:
+            guard let key = KeychainStore.anthropicAPIKey, !key.isEmpty else {
+                cleanupNotice = "Add your Anthropic API key to use Claude cleanup."
+                return nil
+            }
+            cleanupNotice = nil
+            return ClaudeCleanup(apiKey: key, model: preferences.claudeModel)
+        }
+    }
+
+    /// Runs cleanup with a time limit. Any failure pastes the uncleaned text
+    /// instead, so dictation never gets lost.
+    private func clean(_ text: String, with provider: CleanupProvider, vocabulary: Vocabulary) async -> String {
+        let spellings = vocabulary.preferredSpellings
+        do {
+            let output = try await withTimeout(seconds: 6) {
+                try await provider.clean(text, preferredSpellings: spellings)
+            }
+            return CleanupPrompt.sanitize(output: output, original: text)
+        } catch {
+            cleanupNotice = "Cleanup skipped: \(error.localizedDescription)"
+            return text
+        }
+    }
+
+    // MARK: - Meetings
+
+    private func meetingChanged(_ app: WatchedApp?) {
+        let wasPaused = statusModel.isPausedForMeeting
+        statusModel.meetingChanged(to: app?.name)
+        guard statusModel.isPausedForMeeting, !wasPaused, let app else { return }
+        abortRecording()
+        notify(title: "Burble paused", body: "\(app.name) is in a call. Dictation will resume when it ends.")
+    }
+
+    private func notify(title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        let request = UNNotificationRequest(identifier: "burble.meeting", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    private func playSound(_ name: String) {
+        guard preferences.playSounds else { return }
+        NSSound(named: NSSound.Name(name))?.play()
+    }
+}
