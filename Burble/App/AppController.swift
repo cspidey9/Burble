@@ -29,6 +29,9 @@ final class AppController {
     @ObservationIgnored private var engine: WhisperKitEngine?
     @ObservationIgnored private var permissionTimer: Timer?
     @ObservationIgnored private var started = false
+    /// Bumped whenever a dictation is cancelled, so an in-flight transcription
+    /// knows its result is no longer wanted.
+    @ObservationIgnored private var pipelineGeneration = 0
 
     private init() {}
 
@@ -42,6 +45,7 @@ final class AppController {
         hotkeyMonitor.trigger = preferences.hotkeyTrigger
         hotkeyMonitor.customCombo = preferences.customCombo
         hotkeyMonitor.onAction = { [weak self] action in self?.handle(action) }
+        hud.model.onCancel = { [weak self] in self?.cancelDictation() }
         recorder.onLevel = { [weak self] level in
             MainActor.assumeIsolated { self?.hud.model.level = level }
         }
@@ -156,6 +160,21 @@ final class AppController {
             .map(\.bundleID)
     }
 
+    /// The ✕ on the recording HUD: stop now and paste nothing.
+    func cancelDictation() {
+        switch statusModel.phase {
+        case .idle:
+            return
+        case .recording:
+            abortRecording()
+        case .transcribing, .cleaning:
+            pipelineGeneration += 1
+            statusModel.phase = .idle
+            hud.hide()
+            hotkeyMonitor.resetGesture()
+        }
+    }
+
     // MARK: - Pipeline
 
     private func handle(_ action: HotkeyAction) {
@@ -206,20 +225,27 @@ final class AppController {
         let vocabulary = vocabularyStore.vocabulary
         let prompt = PromptBuilder.whisperPrompt(for: vocabulary)
         let provider = makeCleanupProvider()
+        let generation = pipelineGeneration
 
         Task {
+            // A cancelled run must not touch state: a new dictation may already be under way.
+            var isCurrent: Bool { self.pipelineGeneration == generation }
             defer {
-                self.statusModel.phase = .idle
-                self.hud.hide()
+                if isCurrent {
+                    self.statusModel.phase = .idle
+                    self.hud.hide()
+                }
             }
             do {
                 let raw = try await engine.transcribe(samples, prompt: prompt)
+                guard isCurrent else { return }
                 var text = VocabularyProcessor.process(TranscriptFilter.clean(raw), vocabulary: vocabulary)
                 guard !text.isEmpty else { return }
 
                 if let provider {
                     self.statusModel.phase = .cleaning
                     text = await self.clean(text, with: provider, vocabulary: vocabulary)
+                    guard isCurrent else { return }
                 }
                 if self.preferences.addTrailingSpace { text += " " }
 
@@ -227,7 +253,9 @@ final class AppController {
                 self.statusModel.lastError = nil
                 TextInserter.insert(text)
             } catch {
-                self.statusModel.lastError = "Transcription failed: \(error.localizedDescription)"
+                if isCurrent {
+                    self.statusModel.lastError = "Transcription failed: \(error.localizedDescription)"
+                }
             }
         }
     }

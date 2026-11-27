@@ -8,12 +8,17 @@ final class HUDModel {
     enum Mode { case recording, locked, processing }
     var mode: Mode = .recording
     var level: Float = 0
+    /// Called when the ✕ button is clicked.
+    @ObservationIgnored var onCancel: (() -> Void)?
 }
 
 /// A small floating pill near the bottom of the screen that shows Burble is
-/// listening. It never takes focus, so typing and pasting are unaffected.
+/// listening. It never takes keyboard focus, so typing and pasting still go
+/// to your app, but its ✕ button can be clicked to cancel.
 @MainActor
 final class RecordingHUD {
+    static let size = NSSize(width: 210, height: 44)
+
     let model = HUDModel()
     private var panel: NSPanel?
 
@@ -31,19 +36,20 @@ final class RecordingHUD {
     }
 
     private func makePanel() -> NSPanel {
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 180, height: 44),
-                            styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered,
-                            defer: false)
+        let panel = HUDPanel(contentRect: NSRect(origin: .zero, size: Self.size),
+                             styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered,
+                             defer: false)
         panel.isFloatingPanel = true
         panel.level = .statusBar
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isMovableByWindowBackground = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        panel.contentView = NSHostingView(rootView: HUDView(model: model))
+        panel.contentView = FirstClickHostingView(rootView: HUDView(model: model))
         return panel
     }
 
@@ -53,6 +59,18 @@ final class RecordingHUD {
         let size = panel.frame.size
         panel.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: frame.minY + 60))
     }
+}
+
+/// Never becomes the key or main window, so clicking it doesn't take focus
+/// away from the app you're dictating into.
+private final class HUDPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Lets the ✕ respond to the first click even though the panel is never active.
+private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 private struct HUDView: View {
@@ -69,9 +87,23 @@ private struct HUDView: View {
                 ProgressView().controlSize(.small)
                 Text("Transcribing").font(.callout)
             }
+            Spacer(minLength: 4)
+            Button {
+                model.onCancel?()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Cancel dictation (nothing is pasted)")
+            .accessibilityLabel("Cancel dictation")
         }
-        .padding(.horizontal, 16)
-        .frame(width: 180, height: 44)
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .frame(width: RecordingHUD.size.width, height: RecordingHUD.size.height)
         .background(.regularMaterial, in: Capsule())
     }
 }
