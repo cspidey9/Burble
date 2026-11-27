@@ -1,4 +1,6 @@
+import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
 import SwiftUI
 import BurbleCore
 
@@ -230,6 +232,7 @@ private struct MeetingSettings: View {
     @Environment(AppController.self) private var controller
     @State private var newName = ""
     @State private var newBundleID = ""
+    @State private var addMessage: String?
     @State private var liveInputs: [String] = []
 
     var body: some View {
@@ -261,18 +264,41 @@ private struct MeetingSettings: View {
                     }
                 }
                 HStack {
-                    TextField("Name", text: $newName)
-                    TextField("Bundle ID (e.g. us.zoom.xos)", text: $newBundleID)
-                    Button("Add") {
-                        let id = newBundleID.trimmingCharacters(in: .whitespaces)
-                        let name = newName.trimmingCharacters(in: .whitespaces)
-                        guard !id.isEmpty, !prefs.watchedApps.contains(where: { $0.bundleID == id }) else { return }
-                        prefs.watchedApps.append(WatchedApp(name: name.isEmpty ? id : name, bundleID: id))
-                        newName = ""
-                        newBundleID = ""
+                    Button("Choose App…", action: chooseApp)
+                    Menu("Add Common App") {
+                        ForEach(MeetingPolicy.suggestedApps) { app in
+                            Button(app.name) { _ = add(name: app.name, bundleID: app.bundleID) }
+                                .disabled(prefs.watchedApps.contains { $0.bundleID == app.bundleID })
+                        }
+                    }
+                    .fixedSize()
+                    Spacer()
+                    Button("Reset to Teams only") {
+                        prefs.watchedApps = MeetingPolicy.defaultWatchedApps
+                        addMessage = nil
                     }
                 }
-                Button("Reset to Teams only") { prefs.watchedApps = MeetingPolicy.defaultWatchedApps }
+                if let addMessage {
+                    Text(addMessage).font(.caption).foregroundStyle(.orange)
+                }
+            }
+
+            Section {
+                HStack {
+                    TextField("Name", text: $newName, prompt: Text("Name (e.g. Zoom)"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Bundle ID", text: $newBundleID, prompt: Text("Bundle ID (e.g. us.zoom.xos)"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(addTyped)
+                    Button("Add", action: addTyped)
+                        .disabled(newBundleID.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            } header: {
+                Text("Add by bundle ID")
+            } footer: {
+                Text("Most people won't need this. “Choose App…” fills it in for you.")
             }
 
             Section("Troubleshooting") {
@@ -286,6 +312,50 @@ private struct MeetingSettings: View {
         }
         .formStyle(.grouped)
         .onChange(of: prefs.watchedApps) { _, _ in controller.applyPreferences() }
+    }
+
+    private func addTyped() {
+        if add(name: newName, bundleID: newBundleID) {
+            newName = ""
+            newBundleID = ""
+        }
+    }
+
+    /// Opens a file picker on /Applications and reads the chosen app's bundle ID.
+    private func chooseApp() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a call or meeting app"
+        panel.prompt = "Add"
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let bundleID = Bundle(url: url)?.bundleIdentifier else {
+            addMessage = "Couldn't read that app's bundle ID."
+            return
+        }
+        let name = FileManager.default.displayName(atPath: url.path)
+            .replacingOccurrences(of: ".app", with: "")
+        add(name: name, bundleID: bundleID)
+    }
+
+    @discardableResult
+    private func add(name: String, bundleID: String) -> Bool {
+        let prefs = controller.preferences
+        switch MeetingPolicy.adding(name: name, bundleID: bundleID, to: prefs.watchedApps) {
+        case let .added(list):
+            prefs.watchedApps = list
+            addMessage = nil
+            return true
+        case .emptyBundleID:
+            addMessage = "Enter a bundle ID, or use “Choose App…”."
+        case .invalidBundleID:
+            addMessage = "“\(bundleID)” doesn't look like a bundle ID (they look like us.zoom.xos)."
+        case let .alreadyWatched(existing):
+            addMessage = "\(existing) is already in the list."
+        }
+        return false
     }
 }
 

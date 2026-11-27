@@ -80,6 +80,29 @@ final class MeetingPolicyTests: XCTestCase {
         XCTAssertNil(MeetingPolicy.activeMeetingApp(processes: procs, watched: watched))
     }
 
+    func testAddingApp() {
+        guard case let .added(list) = MeetingPolicy.adding(name: " Zoom ", bundleID: " us.zoom.xos ", to: watched) else {
+            return XCTFail("expected added")
+        }
+        XCTAssertEqual(list.last, WatchedApp(name: "Zoom", bundleID: "us.zoom.xos"))
+        XCTAssertEqual(list.count, watched.count + 1)
+    }
+
+    func testAddingAppFallsBackToBundleIDForName() {
+        guard case let .added(list) = MeetingPolicy.adding(name: "", bundleID: "us.zoom.xos", to: []) else {
+            return XCTFail("expected added")
+        }
+        XCTAssertEqual(list.first?.name, "us.zoom.xos")
+    }
+
+    func testAddingAppRejectsBadInput() {
+        XCTAssertEqual(MeetingPolicy.adding(name: "x", bundleID: "  ", to: watched), .emptyBundleID)
+        XCTAssertEqual(MeetingPolicy.adding(name: "x", bundleID: "zoom", to: watched), .invalidBundleID)
+        XCTAssertEqual(MeetingPolicy.adding(name: "x", bundleID: "us zoom.xos", to: watched), .invalidBundleID)
+        XCTAssertEqual(MeetingPolicy.adding(name: "x", bundleID: "COM.microsoft.TEAMS2", to: watched),
+                       .alreadyWatched(name: "Microsoft Teams"))
+    }
+
     func testCaseInsensitive() {
         let procs = [AudioClientProcess(bundleID: "COM.Microsoft.Teams2", isRunningInput: true)]
         XCTAssertNotNil(MeetingPolicy.activeMeetingApp(processes: procs, watched: watched))
