@@ -36,6 +36,8 @@ final class HUDModel {
     var level: Float = 0
     /// Prompt mode gets its own icon and wording.
     var isPromptMode = false
+    /// Build (Figma) gets a hammer while recording.
+    var isBuildMode = false
     /// Called when the ✕ button is clicked.
     @ObservationIgnored var onCancel: (() -> Void)?
     /// Called when Faithful or Enhanced is clicked.
@@ -198,7 +200,8 @@ private struct StatusPill: View {
         HStack(spacing: 10) {
             switch model.mode {
             case .recording, .locked:
-                Image(systemName: model.mode == .locked ? "lock.fill" : (model.isPromptMode ? "sparkles" : "mic.fill"))
+                Image(systemName: model.mode == .locked ? "lock.fill"
+                      : (model.isBuildMode ? "hammer.fill" : (model.isPromptMode ? "sparkles" : "mic.fill")))
                     .foregroundStyle(model.isPromptMode ? Color.purple : Color.red)
                 LevelMeter(level: model.level)
             case .processing:

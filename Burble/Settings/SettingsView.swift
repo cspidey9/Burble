@@ -604,6 +604,35 @@ private struct FigmaClaudSettings: View {
                 Text("Select a frame in Figma, hold the prompt key and describe a design. Burble writes the prompt and asks “Build this in Figma?”. It then checks, read-only, that a frame is selected and shows a plan. Nothing is written until you click “Build in this frame”, and Claude builds only inside that frame. Builds run on your Claude plan (Max), not API billing: Burble removes any API key from Claude Code's environment.")
             }
 
+            Section {
+                Toggle("Dedicated Build key", isOn: $prefs.buildHotkeyEnabled)
+                if prefs.buildHotkeyEnabled {
+                    Picker("Build key", selection: $prefs.buildHotkeyTrigger) {
+                        ForEach(HotkeyTrigger.allCases) { Text($0.label).tag($0) }
+                    }
+                    if prefs.buildHotkeyTrigger == .custom {
+                        ShortcutRecorder(combo: $prefs.buildCustomCombo) { recording in
+                            controller.setHotkeyPaused(recording)
+                        }
+                    }
+                    if controller.buildKeyConflicts {
+                        Label("This key is already used for dictation or prompts. Pick a different one.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    if prefs.buildHotkeyTrigger == .fn {
+                        Text("Set System Settings › Keyboard › “Press 🌐 key to” to “Do Nothing” so the emoji picker doesn't open.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Build key")
+            } footer: {
+                Text(prefs.buildHotkeyEnabled
+                     ? "In Figma, hold the Build key and describe the design. Burble writes the prompt, then goes straight to the frame check and the plan for your approval. Outside Figma it does nothing. Your prompt key goes back to just pasting prompts."
+                     : "Without a Build key, the prompt key asks “Build this in Figma?” when Figma is in front.")
+            }
+
             Section("Claude Code") {
                 LabeledContent("Status") {
                     if let detectedClaude {
@@ -645,6 +674,10 @@ private struct FigmaClaudSettings: View {
         }
         .formStyle(.grouped)
         .onAppear { detectedClaude = FigmaClaudRunner.findClaude(preferred: prefs.claudePath) }
+        .onChange(of: prefs.buildHotkeyEnabled) { _, _ in controller.applyPreferences() }
+        .onChange(of: prefs.buildHotkeyTrigger) { _, _ in controller.applyPreferences() }
+        .onChange(of: prefs.buildCustomCombo) { _, _ in controller.applyPreferences() }
+        .onChange(of: prefs.figmaClaudEnabled) { _, _ in controller.applyPreferences() }
         .onChange(of: prefs.claudePath) { _, path in detectedClaude = FigmaClaudRunner.findClaude(preferred: path) }
     }
 }

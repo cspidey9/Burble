@@ -96,6 +96,9 @@ final class Preferences {
         static let claudePath = "claudePath"
         static let figmaModel = "figmaModel"
         static let figmaAllowedTools = "figmaAllowedTools"
+        static let buildHotkeyEnabled = "buildHotkeyEnabled"
+        static let buildHotkeyTrigger = "buildHotkeyTrigger"
+        static let buildCustomCombo = "buildCustomCombo"
         static let startSound = "startSound"
         static let stopSound = "stopSound"
         static let soundVolume = "soundVolume"
@@ -140,6 +143,14 @@ final class Preferences {
     var figmaModel: String { didSet { defaults.set(figmaModel, forKey: Key.figmaModel) } }
     /// Comma-separated Claude Code permission rules, e.g. "mcp__figma-remote".
     var figmaAllowedTools: String { didSet { defaults.set(figmaAllowedTools, forKey: Key.figmaAllowedTools) } }
+    /// A dedicated key for Build. When off, the prompt key asks "Build this in Figma?" instead.
+    var buildHotkeyEnabled: Bool { didSet { defaults.set(buildHotkeyEnabled, forKey: Key.buildHotkeyEnabled) } }
+    var buildHotkeyTrigger: HotkeyTrigger {
+        didSet { defaults.set(buildHotkeyTrigger.rawValue, forKey: Key.buildHotkeyTrigger) }
+    }
+    var buildCustomCombo: KeyCombo? {
+        didSet { defaults.set(buildCustomCombo.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.buildCustomCombo) }
+    }
     var startSound: DictationSound { didSet { defaults.set(startSound.rawValue, forKey: Key.startSound) } }
     var stopSound: DictationSound { didSet { defaults.set(stopSound.rawValue, forKey: Key.stopSound) } }
     /// 0…1, applied to both cues.
@@ -182,6 +193,12 @@ final class Preferences {
         claudePath = defaults.string(forKey: Key.claudePath) ?? ""
         figmaModel = defaults.string(forKey: Key.figmaModel) ?? "sonnet"
         figmaAllowedTools = defaults.string(forKey: Key.figmaAllowedTools) ?? "mcp__figma-remote"
+        buildHotkeyEnabled = defaults.bool(forKey: Key.buildHotkeyEnabled)
+        // Right Option and Right Command are taken by dictation and prompts, so default to a recorded shortcut.
+        buildHotkeyTrigger = defaults.string(forKey: Key.buildHotkeyTrigger)
+            .flatMap(HotkeyTrigger.init(rawValue:)) ?? .custom
+        buildCustomCombo = defaults.data(forKey: Key.buildCustomCombo)
+            .flatMap { try? JSONDecoder().decode(KeyCombo.self, from: $0) }
         startSound = defaults.string(forKey: Key.startSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStart
         stopSound = defaults.string(forKey: Key.stopSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStop
         soundVolume = DictationSound.clampedVolume(defaults.double(forKey: Key.soundVolume))

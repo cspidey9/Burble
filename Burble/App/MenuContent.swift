@@ -17,6 +17,9 @@ struct MenuContent: View {
             if let promptKey = controller.promptHotkeyDisplayName {
                 Text("Hold \(promptKey) to write a prompt")
             }
+            if let buildKey = controller.buildHotkeyDisplayName {
+                Text("Hold \(buildKey) in Figma to build")
+            }
         }
 
         Divider()

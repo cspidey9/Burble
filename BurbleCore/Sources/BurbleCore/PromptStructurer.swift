@@ -6,6 +6,8 @@ public enum DictationMode: String, Codable, Sendable {
     case dictation
     /// Turn what was said into a structured, XML-tagged prompt for an AI model.
     case prompt
+    /// Write a prompt, then build it in the selected Figma frame (Build).
+    case build
 }
 
 /// The parts of a well-structured prompt, filled in by a model from the user's

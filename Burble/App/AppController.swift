@@ -119,6 +119,8 @@ final class AppController {
     @ObservationIgnored private let hotkeyMonitor = HotkeyMonitor()
     /// The second hotkey, for prompt mode.
     @ObservationIgnored private let promptHotkeyMonitor = HotkeyMonitor()
+    /// The third hotkey, for Build (Figma).
+    @ObservationIgnored private let buildHotkeyMonitor = HotkeyMonitor()
     /// Which hotkey started the current dictation.
     @ObservationIgnored private var currentMode: DictationMode = .dictation
     @ObservationIgnored private let recorder = AudioRecorder()
@@ -151,7 +153,9 @@ final class AppController {
         hotkeyMonitor.customCombo = preferences.customCombo
         hotkeyMonitor.onAction = { [weak self] action in self?.handle(action, mode: .dictation) }
         promptHotkeyMonitor.onAction = { [weak self] action in self?.handle(action, mode: .prompt) }
+        buildHotkeyMonitor.onAction = { [weak self] action in self?.handle(action, mode: .build) }
         configurePromptHotkey()
+        configureBuildHotkey()
         hud.model.onCancel = { [weak self] in self?.cancelDictation() }
         hud.model.onPick = { [weak self] pick in self?.resolvePick(pick) }
         hud.model.onExpand = { [weak self] in self?.expandChoice() }
@@ -185,9 +189,41 @@ final class AppController {
 
     /// True when the prompt key is the same as the dictation key, so it can't work.
     var promptKeyConflicts: Bool {
-        guard preferences.promptHotkeyTrigger == preferences.hotkeyTrigger else { return false }
-        guard preferences.hotkeyTrigger == .custom else { return true }
-        return preferences.promptCustomCombo != nil && preferences.promptCustomCombo == preferences.customCombo
+        Self.sameKey(preferences.promptHotkeyTrigger, preferences.promptCustomCombo,
+                     preferences.hotkeyTrigger, preferences.customCombo)
+    }
+
+    /// The Build key matches the dictation key, or the prompt key while prompt mode is on.
+    var buildKeyConflicts: Bool {
+        let build = (preferences.buildHotkeyTrigger, preferences.buildCustomCombo)
+        if Self.sameKey(build.0, build.1, preferences.hotkeyTrigger, preferences.customCombo) { return true }
+        return preferences.promptModeEnabled
+            && Self.sameKey(build.0, build.1, preferences.promptHotkeyTrigger, preferences.promptCustomCombo)
+    }
+
+    /// The Build key is set up and usable.
+    var buildKeyActive: Bool {
+        guard preferences.figmaClaudEnabled, preferences.buildHotkeyEnabled, !buildKeyConflicts else { return false }
+        if preferences.buildHotkeyTrigger == .custom {
+            return preferences.buildCustomCombo?.validation == .valid
+        }
+        return true
+    }
+
+    private static func sameKey(_ a: HotkeyTrigger, _ aCombo: KeyCombo?, _ b: HotkeyTrigger, _ bCombo: KeyCombo?) -> Bool {
+        guard a == b else { return false }
+        guard a == .custom else { return true }
+        return aCombo != nil && aCombo == bCombo
+    }
+
+    private func configureBuildHotkey() {
+        if buildHotkeyMonitor.trigger != preferences.buildHotkeyTrigger {
+            buildHotkeyMonitor.trigger = preferences.buildHotkeyTrigger
+        }
+        if buildHotkeyMonitor.customCombo != preferences.buildCustomCombo {
+            buildHotkeyMonitor.customCombo = preferences.buildCustomCombo
+        }
+        buildHotkeyMonitor.isEnabled = buildKeyActive
     }
 
     private func configurePromptHotkey() {
@@ -203,6 +239,7 @@ final class AppController {
     /// Re-applies settings that services hold a copy of. Called from Settings.
     func applyPreferences() {
         configurePromptHotkey()
+        configureBuildHotkey()
         if hotkeyMonitor.trigger != preferences.hotkeyTrigger {
             hotkeyMonitor.trigger = preferences.hotkeyTrigger
         }
@@ -266,6 +303,7 @@ final class AppController {
     private func startHotkeyWhenPermitted() {
         if hotkeyMonitor.start() {
             _ = promptHotkeyMonitor.start()
+            _ = buildHotkeyMonitor.start()
             hotkeyActive = true
             return
         }
@@ -278,6 +316,7 @@ final class AppController {
                 self.refreshPermissions()
                 if self.hotkeyMonitor.start() {
                     _ = self.promptHotkeyMonitor.start()
+                    _ = self.buildHotkeyMonitor.start()
                     self.hotkeyActive = true
                     self.permissionTimer?.invalidate()
                     self.permissionTimer = nil
@@ -295,6 +334,12 @@ final class AppController {
     var promptHotkeyDisplayName: String? {
         guard preferences.promptModeEnabled, !promptKeyConflicts else { return nil }
         return Self.displayName(trigger: preferences.promptHotkeyTrigger, combo: preferences.promptCustomCombo)
+    }
+
+    /// Nil when there is no usable Build key.
+    var buildHotkeyDisplayName: String? {
+        guard buildKeyActive else { return nil }
+        return Self.displayName(trigger: preferences.buildHotkeyTrigger, combo: preferences.buildCustomCombo)
     }
 
     private static func displayName(trigger: HotkeyTrigger, combo: KeyCombo?) -> String {
@@ -321,6 +366,7 @@ final class AppController {
         if paused { abortRecording() }
         hotkeyMonitor.isPaused = paused
         promptHotkeyMonitor.isPaused = paused
+        buildHotkeyMonitor.isPaused = paused
     }
 
     // MARK: - Menu actions
@@ -390,9 +436,24 @@ final class AppController {
 
     private func beginRecording(mode: DictationMode) {
         guard statusModel.canStartDictation else { return }
+        let frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        if mode == .build {
+            // Build only works in Figma, and one build at a time.
+            guard let frontApp, FigmaLinkGrabber.figmaBundleIDs.contains(frontApp) else {
+                resetGestures()
+                hud.flash("Build works in Figma", symbol: "hammer.fill")
+                return
+            }
+            guard !figmaRunner.isRunning else {
+                resetGestures()
+                hud.flash("A build is already running", symbol: "hammer.fill")
+                return
+            }
+        }
         currentMode = mode
-        frontAppAtStart = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        hud.model.isPromptMode = mode == .prompt
+        frontAppAtStart = frontApp
+        hud.model.isPromptMode = mode != .dictation
+        hud.model.isBuildMode = mode == .build
         do {
             try recorder.start()
         } catch {
@@ -408,6 +469,7 @@ final class AppController {
     private func resetGestures() {
         hotkeyMonitor.resetGesture()
         promptHotkeyMonitor.resetGesture()
+        buildHotkeyMonitor.resetGesture()
     }
 
     private func abortRecording() {
@@ -446,7 +508,7 @@ final class AppController {
         let vocabulary = vocabularyStore.vocabulary
         let prompt = PromptBuilder.whisperPrompt(for: vocabulary)
         let mode = currentMode
-        let provider = mode == .prompt ? makePromptProvider() : makeCleanupProvider()
+        let provider = mode == .dictation ? makeCleanupProvider() : makePromptProvider()
         let generation = pipelineGeneration
 
         Task {
@@ -490,7 +552,7 @@ final class AppController {
                 var text = VocabularyProcessor.process(cleaned(raw), vocabulary: vocabulary)
                 guard !text.isEmpty else { return }
 
-                if mode == .prompt {
+                if mode != .dictation {
                     if let claude = provider as? ClaudeCleanup {
                         // Claude: Faithful and Enhanced in one call; offer a choice when Enhanced helps.
                         self.statusModel.phase = .cleaning
@@ -543,9 +605,19 @@ final class AppController {
                     if self.preferences.addTrailingSpace { text += " " }
                 }
 
-                // Prompt dictated in Figma: offer to build it with FigmaClaud.
-                if mode == .prompt, attempt.notice == nil, self.shouldOfferFigma(frontApp: frontApp) {
-                    switch await self.askFigma(.figmaConfirm) {
+                // Build key: go straight to the frame check and plan approval.
+                // Prompt key in Figma (only when no Build key is set up): ask first.
+                let wantsBuild: FigmaDecision?
+                if mode == .build {
+                    wantsBuild = .run
+                } else if mode == .prompt, attempt.notice == nil, !self.buildKeyActive,
+                          self.shouldOfferFigma(frontApp: frontApp) {
+                    wantsBuild = await self.askFigma(.figmaConfirm)
+                } else {
+                    wantsBuild = nil
+                }
+                if let wantsBuild {
+                    switch wantsBuild {
                     case .run, .retry:
                         guard isCurrent else { return }
                         switch await self.runFigmaFlow(prompt: text, generation: generation) {
