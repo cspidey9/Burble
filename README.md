@@ -70,6 +70,10 @@ Burble/
   Support/             Permissions and Keychain helpers
 ```
 
+## App icon
+
+The master artwork is `Design/AppIcon.svg` (coral speech bubble with a waveform). The PNG sizes in `Burble/Assets.xcassets/AppIcon.appiconset/` are rendered from it. If you edit the SVG, re-export all ten sizes with the same file names.
+
 ## Privacy
 
 - Audio never leaves your Mac. It's held in memory only while transcribing and is never written to disk.
