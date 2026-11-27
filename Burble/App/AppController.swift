@@ -40,6 +40,7 @@ final class AppController {
 
         statusModel.isEnabled = preferences.isEnabled
         hotkeyMonitor.trigger = preferences.hotkeyTrigger
+        hotkeyMonitor.customCombo = preferences.customCombo
         hotkeyMonitor.onAction = { [weak self] action in self?.handle(action) }
         recorder.onLevel = { [weak self] level in
             MainActor.assumeIsolated { self?.hud.model.level = level }
@@ -62,6 +63,9 @@ final class AppController {
     func applyPreferences() {
         if hotkeyMonitor.trigger != preferences.hotkeyTrigger {
             hotkeyMonitor.trigger = preferences.hotkeyTrigger
+        }
+        if hotkeyMonitor.customCombo != preferences.customCombo {
+            hotkeyMonitor.customCombo = preferences.customCombo
         }
         if meetingDetector.watchedApps != preferences.watchedApps {
             meetingDetector.watchedApps = preferences.watchedApps
@@ -108,6 +112,19 @@ final class AppController {
                 }
             }
         }
+    }
+
+    /// How the dictation key is described in the menu ("Right Option (⌥)", "⌃⌥Space").
+    var hotkeyDisplayName: String {
+        guard preferences.hotkeyTrigger == .custom else { return preferences.hotkeyTrigger.label }
+        guard let combo = preferences.customCombo, combo.validation == .valid else { return "your shortcut (not set)" }
+        return combo.displayString
+    }
+
+    /// Stops the hotkey from firing, e.g. while a new shortcut is being recorded.
+    func setHotkeyPaused(_ paused: Bool) {
+        if paused { abortRecording() }
+        hotkeyMonitor.isPaused = paused
     }
 
     // MARK: - Menu actions

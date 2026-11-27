@@ -10,6 +10,8 @@ enum HotkeyTrigger: String, CaseIterable, Identifiable, Codable {
     case rightCommand
     case rightControl
     case fn
+    /// A user-recorded combination (see `Preferences.customCombo`).
+    case custom
 
     var id: String { rawValue }
 
@@ -19,16 +21,18 @@ enum HotkeyTrigger: String, CaseIterable, Identifiable, Codable {
         case .rightCommand: return "Right Command (⌘)"
         case .rightControl: return "Right Control (⌃)"
         case .fn: return "Fn / Globe (🌐)"
+        case .custom: return "Custom shortcut…"
         }
     }
 
-    /// Virtual key code reported in `flagsChanged` events.
+    /// Virtual key code reported in `flagsChanged` events (unused for `.custom`).
     var keyCode: Int64 {
         switch self {
         case .rightOption: return 61
         case .rightCommand: return 54
         case .rightControl: return 62
         case .fn: return 63
+        case .custom: return -1
         }
     }
 
@@ -41,6 +45,7 @@ enum HotkeyTrigger: String, CaseIterable, Identifiable, Codable {
         case .rightCommand: return raw & 0x0000_0010 != 0  // NX_DEVICERCMDKEYMASK
         case .rightControl: return raw & 0x0000_2000 != 0  // NX_DEVICERCTLKEYMASK
         case .fn: return flags.contains(.maskSecondaryFn)
+        case .custom: return false
         }
     }
 }
@@ -59,12 +64,17 @@ final class Preferences {
         static let playSounds = "playSounds"
         static let addTrailingSpace = "addTrailingSpace"
         static let watchedApps = "watchedApps"
+        static let customCombo = "customCombo"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
 
     var isEnabled: Bool { didSet { defaults.set(isEnabled, forKey: Key.isEnabled) } }
     var hotkeyTrigger: HotkeyTrigger { didSet { defaults.set(hotkeyTrigger.rawValue, forKey: Key.hotkeyTrigger) } }
+    /// The recorded shortcut used when `hotkeyTrigger == .custom`.
+    var customCombo: KeyCombo? {
+        didSet { defaults.set(customCombo.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.customCombo) }
+    }
     var cleanupMode: CleanupMode { didSet { defaults.set(cleanupMode.rawValue, forKey: Key.cleanupMode) } }
     var claudeModel: String { didSet { defaults.set(claudeModel, forKey: Key.claudeModel) } }
     var whisperModel: String { didSet { defaults.set(whisperModel, forKey: Key.whisperModel) } }
@@ -83,6 +93,8 @@ final class Preferences {
         ])
         isEnabled = defaults.bool(forKey: Key.isEnabled)
         hotkeyTrigger = defaults.string(forKey: Key.hotkeyTrigger).flatMap(HotkeyTrigger.init(rawValue:)) ?? .rightOption
+        customCombo = defaults.data(forKey: Key.customCombo)
+            .flatMap { try? JSONDecoder().decode(KeyCombo.self, from: $0) }
         cleanupMode = defaults.string(forKey: Key.cleanupMode).flatMap(CleanupMode.init(rawValue:)) ?? .off
         claudeModel = defaults.string(forKey: Key.claudeModel) ?? ClaudeMessages.defaultModel
         whisperModel = defaults.string(forKey: Key.whisperModel) ?? Self.defaultWhisperModel

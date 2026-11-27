@@ -36,6 +36,11 @@ private struct GeneralSettings: View {
                 Picker("Dictation key", selection: $prefs.hotkeyTrigger) {
                     ForEach(HotkeyTrigger.allCases) { Text($0.label).tag($0) }
                 }
+                if prefs.hotkeyTrigger == .custom {
+                    ShortcutRecorder(combo: $prefs.customCombo) { recording in
+                        controller.setHotkeyPaused(recording)
+                    }
+                }
                 Text("Hold to talk, release to paste. Double-tap to lock recording on, then tap once to stop.")
                     .font(.caption).foregroundStyle(.secondary)
                 if prefs.hotkeyTrigger == .fn {
@@ -67,6 +72,7 @@ private struct GeneralSettings: View {
         }
         .formStyle(.grouped)
         .onChange(of: prefs.hotkeyTrigger) { _, _ in controller.applyPreferences() }
+        .onChange(of: prefs.customCombo) { _, _ in controller.applyPreferences() }
     }
 
     private func setLaunchAtLogin(_ enabled: Bool) {

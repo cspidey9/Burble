@@ -6,7 +6,7 @@ Inspired by Handy and Wispr Flow.
 
 ## Features
 
-- **Hold-to-talk hotkey**: hold Right Option (configurable) to dictate, release to paste. **Double-tap** to lock recording on, then tap once to stop.
+- **Hold-to-talk hotkey**: hold Right Option to dictate, release to paste. **Double-tap** to lock recording on, then tap once to stop. Choose another modifier key, or record any custom shortcut (e.g. ⌃⌥Space, or a chord like ⌃⌥) in Settings › General.
 - **Menu bar status**: the icon shows ready / listening / transcribing / paused-for-call / off. Turn dictation on and off from the menu (⌘D).
 - **On-device speech-to-text**: WhisperKit with Whisper large-v3 turbo, on the Neural Engine. Works offline.
 - **Word memory**: a dictionary of names and jargon (used to steer Whisper and to fix capitalization), plus "when I say X, write Y" replacement rules.

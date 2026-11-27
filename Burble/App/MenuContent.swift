@@ -13,7 +13,7 @@ struct MenuContent: View {
         if !controller.hotkeyActive {
             Button("⚠︎ Grant permissions to use the hotkey…") { showSettings() }
         } else {
-            Text("Hold \(controller.preferences.hotkeyTrigger.label) to dictate · double-tap to lock")
+            Text("Hold \(controller.hotkeyDisplayName) to dictate · double-tap to lock")
         }
 
         Divider()
