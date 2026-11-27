@@ -90,8 +90,9 @@ private struct GeneralSettings: View {
                         prefs.whisperModel = modelDraft.trimmingCharacters(in: .whitespaces)
                         controller.loadModel()
                     }
-                    .disabled(modelDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(modelDraft.trimmingCharacters(in: .whitespaces).isEmpty || isModelLoading)
                 }
+                modelStatus
                 Text("Downloaded from Hugging Face on first use, then runs fully offline.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -99,6 +100,45 @@ private struct GeneralSettings: View {
         .formStyle(.grouped)
         .onChange(of: prefs.hotkeyTrigger) { _, _ in controller.applyPreferences() }
         .onChange(of: prefs.customCombo) { _, _ in controller.applyPreferences() }
+    }
+
+    private var isModelLoading: Bool {
+        if case .loading = controller.modelState { return true }
+        return false
+    }
+
+    @ViewBuilder private var modelStatus: some View {
+        switch controller.modelState {
+        case let .loading(name):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading) {
+                    Text("Loading \(name)…")
+                    Text("The first download can take a few minutes.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        case let .ready(name, loadedAt):
+            Label {
+                VStack(alignment: .leading) {
+                    Text("Ready")
+                    Text("\(name) · loaded at \(loadedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            }
+        case let .failed(name, message):
+            Label {
+                VStack(alignment: .leading) {
+                    Text("Couldn't load \(name)")
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                    Text("Check the model name, or click “Use default” then “Load model”.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
     }
 
     /// A sound menu that previews the sound when changed, plus a ▶︎ button to replay it.
@@ -419,7 +459,24 @@ private struct PermissionSettings: View {
                 Text("If you rebuild Burble in Xcode and the hotkey stops working, remove Burble from these lists and add it again.")
             }
             Section {
-                Button("Check again") { controller.refreshPermissions() }
+                HStack {
+                    Button("Check again") { controller.refreshPermissions() }
+                    Spacer()
+                    if let checked = controller.permissionsCheckedAt {
+                        let missing = [p.microphone, p.accessibility, p.inputMonitoring].filter { !$0 }.count
+                        Label(
+                            missing == 0
+                                ? "All permissions granted · checked \(checked.formatted(date: .omitted, time: .standard))"
+                                : "\(missing) missing · checked \(checked.formatted(date: .omitted, time: .standard))",
+                            systemImage: missing == 0 ? "checkmark.seal.fill" : "exclamationmark.circle.fill"
+                        )
+                        .font(.callout)
+                        .foregroundStyle(missing == 0 ? .green : .orange)
+                        .id(checked) // re-run the fade-in on every check
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.25), value: controller.permissionsCheckedAt)
             }
         }
         .formStyle(.grouped)

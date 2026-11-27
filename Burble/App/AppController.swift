@@ -20,6 +20,16 @@ final class AppController {
     /// Non-fatal note about the last cleanup attempt (e.g. "no API key"), shown in Settings.
     private(set) var cleanupNotice: String?
 
+    enum ModelState: Equatable {
+        case loading(String)
+        case ready(String, loadedAt: Date)
+        case failed(String, message: String)
+    }
+    /// Speech model status, shown in Settings › General.
+    private(set) var modelState: ModelState = .loading(Preferences.defaultWhisperModel)
+    /// When permissions were last checked, shown in Settings › Permissions.
+    private(set) var permissionsCheckedAt: Date?
+
     var status: DictationStatus { statusModel.status }
 
     @ObservationIgnored private let hotkeyMonitor = HotkeyMonitor()
@@ -77,24 +87,29 @@ final class AppController {
     }
 
     func loadModel() {
+        let name = preferences.whisperModel
         statusModel.modelReady = false
         statusModel.lastError = nil
-        let engine = WhisperKitEngine(modelName: preferences.whisperModel)
+        modelState = .loading(name)
+        let engine = WhisperKitEngine(modelName: name)
         self.engine = engine
         Task {
             do {
                 try await engine.load()
                 guard self.engine === engine else { return } // superseded by a newer load
                 statusModel.modelReady = true
+                modelState = .ready(name, loadedAt: Date())
             } catch {
                 guard self.engine === engine else { return }
                 statusModel.lastError = "Speech model failed to load: \(error.localizedDescription)"
+                modelState = .failed(name, message: error.localizedDescription)
             }
         }
     }
 
     func refreshPermissions() {
         permissions = Permissions.snapshot()
+        permissionsCheckedAt = Date()
     }
 
     private func startHotkeyWhenPermitted() {
