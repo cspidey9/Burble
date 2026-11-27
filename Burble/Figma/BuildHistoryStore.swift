@@ -20,7 +20,7 @@ final class BuildHistoryStore {
         }
     }
 
-    static var defaultFileURL: URL {
+    nonisolated static var defaultFileURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Burble", isDirectory: true)
             .appendingPathComponent("build-history.json")
