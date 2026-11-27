@@ -13,6 +13,12 @@ final class AppController {
 
     let preferences = Preferences()
     let vocabularyStore = VocabularyStore()
+    let buildHistory = BuildHistoryStore()
+
+    /// Which Settings tab is showing; set before opening Settings to jump to a tab.
+    var settingsTab: SettingsTab = .general
+    /// Which view of the Build tab is showing.
+    var buildPane: BuildPane = .history
 
     private(set) var statusModel = StatusModel()
     private(set) var lastTranscript: String?
@@ -114,6 +120,8 @@ final class AppController {
     }
     /// The user hid the progress bar for the current build.
     @ObservationIgnored private var buildBarHidden = false
+    /// The history entry for the running build.
+    @ObservationIgnored private var currentBuildID: UUID?
     /// How the last build ended, shown in the menu.
     private(set) var lastFigmaResult: String?
     @ObservationIgnored private let figmaRunner = FigmaClaudRunner()
@@ -175,6 +183,9 @@ final class AppController {
             let started = self.figmaBuild?.startedAt ?? Date()
             let frame = self.figmaBuild?.frameName ?? ""
             self.figmaBuild = FigmaBuildStatus(step: step, steps: steps, startedAt: started, frameName: frame)
+            if steps > 0, let id = self.currentBuildID {
+                self.buildHistory.update(id: id) { $0.addStep(step) }
+            }
         }
         figmaRunner.onFinish = { [weak self] success, message in self?.figmaBuildFinished(success: success, message: message) }
         recorder.onLevel = { [weak self] level in
@@ -364,6 +375,12 @@ final class AppController {
         NSApplication.shared.setActivationPolicy(preferences.showInDock ? .regular : .accessory)
         // Hiding the Dock icon can push the Settings window behind other apps; bring it back.
         NSApplication.shared.activate()
+    }
+
+    /// Points Settings at Build › History; call just before opening Settings.
+    func prepareBuildHistory() {
+        settingsTab = .build
+        buildPane = .history
     }
 
     /// Opens (or focuses) the Settings window, e.g. when the Dock icon is clicked.
@@ -856,7 +873,12 @@ final class AppController {
                 do {
                     try figmaRunner.start(plan: plan, claudePath: claude)
                     buildBarHidden = false
-                    figmaBuild = FigmaBuildStatus(step: "Starting Claude Code", steps: 0, startedAt: Date(),
+                    let record = BuildRecord(frameName: check.nodeName, fileKey: link.fileKey, nodeID: link.nodeID,
+                                             url: link.url, prompt: prompt, plan: check.plan,
+                                             model: preferences.figmaModel.isEmpty ? "default" : preferences.figmaModel)
+                    currentBuildID = record.id
+                    buildHistory.upsert(record)
+                    figmaBuild = FigmaBuildStatus(step: "Starting Claude Code", steps: 0, startedAt: record.startedAt,
                                                   frameName: check.nodeName)
                     lastFigmaResult = nil
                     return .started
@@ -900,6 +922,11 @@ final class AppController {
         let duration = elapsed.map { String(format: " (%.0f s)", $0) } ?? ""
         figmaBuild = nil
         lastFigmaResult = (success ? "✓ " : "⚠︎ ") + message + duration
+        if let id = currentBuildID {
+            let status: BuildRecord.Status = success ? .succeeded : (message == "Stopped." ? .stopped : .failed)
+            buildHistory.update(id: id) { $0.finish(status, message: message) }
+            currentBuildID = nil
+        }
         notify(title: success ? "Build finished" : "Build stopped", body: message, id: "burble.figma")
         if statusModel.phase == .idle {
             hud.flash(success ? "Built in Figma" : "Figma build stopped",

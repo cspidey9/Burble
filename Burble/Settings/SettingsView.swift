@@ -4,17 +4,28 @@ import UniformTypeIdentifiers
 import SwiftUI
 import BurbleCore
 
+enum SettingsTab: Hashable {
+    case general, vocabulary, cleanup, meetings, build, permissions
+}
+
+enum BuildPane: Hashable {
+    case history, setup
+}
+
 struct SettingsView: View {
+    @Environment(AppController.self) private var controller
+
     var body: some View {
-        TabView {
-            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
-            VocabularySettings().tabItem { Label("Vocabulary", systemImage: "character.book.closed") }
-            CleanupSettings().tabItem { Label("AI Cleanup", systemImage: "sparkles") }
-            MeetingSettings().tabItem { Label("Meetings", systemImage: "phone") }
-            FigmaClaudSettings().tabItem { Label("Build", systemImage: "hammer") }
-            PermissionSettings().tabItem { Label("Permissions", systemImage: "lock.shield") }
+        @Bindable var app = self.controller
+        TabView(selection: $app.settingsTab) {
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
+            VocabularySettings().tabItem { Label("Vocabulary", systemImage: "character.book.closed") }.tag(SettingsTab.vocabulary)
+            CleanupSettings().tabItem { Label("AI Cleanup", systemImage: "sparkles") }.tag(SettingsTab.cleanup)
+            MeetingSettings().tabItem { Label("Meetings", systemImage: "phone") }.tag(SettingsTab.meetings)
+            BuildSettings().tabItem { Label("Build", systemImage: "hammer") }.tag(SettingsTab.build)
+            PermissionSettings().tabItem { Label("Permissions", systemImage: "lock.shield") }.tag(SettingsTab.permissions)
         }
-        .frame(width: 600, height: 460)
+        .frame(width: 620, height: 520)
     }
 }
 
@@ -591,7 +602,7 @@ private struct MeetingSettings: View {
 
 // MARK: - Build (FigmaClaud)
 
-private struct FigmaClaudSettings: View {
+private struct BuildSetupView: View {
     @Environment(AppController.self) private var controller
     @State private var detectedClaude: String?
 
@@ -655,22 +666,6 @@ private struct FigmaClaudSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Builds") {
-                if let build = controller.figmaBuild {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text("\(build.step) · step \(build.steps)")
-                        Spacer()
-                        Button("Stop", role: .destructive) { controller.stopFigmaBuild() }
-                    }
-                } else if let result = controller.lastFigmaResult {
-                    Text(result).font(.callout)
-                } else {
-                    Text("No builds yet.").foregroundStyle(.secondary)
-                }
-                Text("Designs are built inside the frame you selected and approved. Undo with File › Show Version History.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
         }
         .formStyle(.grouped)
         .onAppear { detectedClaude = FigmaClaudRunner.findClaude(preferred: prefs.claudePath) }
@@ -679,6 +674,300 @@ private struct FigmaClaudSettings: View {
         .onChange(of: prefs.buildCustomCombo) { _, _ in controller.applyPreferences() }
         .onChange(of: prefs.figmaClaudEnabled) { _, _ in controller.applyPreferences() }
         .onChange(of: prefs.claudePath) { _, path in detectedClaude = FigmaClaudRunner.findClaude(preferred: path) }
+    }
+}
+
+// MARK: - Build: History | Setup
+
+private struct BuildSettings: View {
+    @Environment(AppController.self) private var controller
+
+    var body: some View {
+        @Bindable var app = self.controller
+        VStack(spacing: 0) {
+            Picker("View", selection: $app.buildPane) {
+                Text("History").tag(BuildPane.history)
+                Text("Setup").tag(BuildPane.setup)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 240)
+            .padding(.top, 12)
+            switch app.buildPane {
+            case .history: BuildHistoryView()
+            case .setup: BuildSetupView()
+            }
+        }
+    }
+}
+
+private struct BuildHistoryView: View {
+    @Environment(AppController.self) private var controller
+    @State private var selectedID: UUID?
+
+    var body: some View {
+        let records = controller.buildHistory.records
+        let running = records.first { $0.status == .running }
+        let finished = records.filter { $0.status != .running }
+        Form {
+            Section {
+                if let running {
+                    Button { selectedID = running.id } label: {
+                        RunningBuildCard(record: running)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Label("No build running", systemImage: "hammer")
+                        .foregroundStyle(.secondary)
+                }
+                if let issue = controller.lastFigmaResult, issue.hasPrefix("⚠︎"), running == nil {
+                    Text(issue).font(.caption).foregroundStyle(.orange)
+                }
+            } header: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Build history")
+                    Text(records.isEmpty
+                         ? "Select a frame in Figma and hold your Build key to start a build."
+                         : "\(records.count) build\(records.count == 1 ? "" : "s"), newest first. Click a build for details.")
+                        .font(.caption).fontWeight(.regular).foregroundStyle(.secondary)
+                }
+            }
+
+            if !finished.isEmpty {
+                Section("Recent builds") {
+                    ForEach(finished) { record in
+                        Button { selectedID = record.id } label: { BuildRow(record: record) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                Section {
+                    Button("Clear history", role: .destructive) { controller.buildHistory.clearFinished() }
+                } footer: {
+                    Text("Designs are built only inside the frame you approved. Undo any build with File › Show Version History in Figma.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .sheet(item: Binding(get: { selectedID.map(SelectedBuild.init) },
+                             set: { selectedID = $0?.id })) { selection in
+            BuildDetailView(recordID: selection.id)
+                .environment(controller)
+        }
+    }
+}
+
+private struct SelectedBuild: Identifiable {
+    let id: UUID
+}
+
+private struct BuildStatusIcon: View {
+    let status: BuildRecord.Status
+
+    var body: some View {
+        switch status {
+        case .running: ProgressView().controlSize(.small)
+        case .succeeded: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .stopped: Image(systemName: "stop.circle.fill").foregroundStyle(.secondary)
+        }
+    }
+}
+
+private func durationText(_ seconds: TimeInterval) -> String {
+    let total = max(0, Int(seconds))
+    return total >= 60 ? String(format: "%d:%02d", total / 60, total % 60) : "\(total) s"
+}
+
+private struct RunningBuildCard: View {
+    @Environment(AppController.self) private var controller
+    let record: BuildRecord
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: "hammer.fill").foregroundStyle(.purple)
+                    .symbolEffect(.pulse, options: .repeating)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Building in “\(record.displayFrameName)”").font(.headline)
+                    TimelineView(.periodic(from: record.startedAt, by: 1)) { context in
+                        Text("\(record.currentStep) · step \(record.steps.count) · \(durationText(context.date.timeIntervalSince(record.startedAt)))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button("Stop", role: .destructive) { controller.stopFigmaBuild() }
+            }
+            ProgressView().progressViewStyle(.linear).tint(.purple)
+            Text("Prompt: \(record.promptPreview(maxLength: 120))")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct BuildRow: View {
+    let record: BuildRecord
+
+    var body: some View {
+        HStack(spacing: 10) {
+            BuildStatusIcon(status: record.status).frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(record.displayFrameName)
+                Text(record.promptPreview(maxLength: 80))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(record.startedAt.formatted(.relative(presentation: .named)))
+                    .font(.caption).foregroundStyle(.secondary)
+                if let duration = record.duration {
+                    Text(durationText(duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// The secondary screen for one build: result, prompt, plan, steps and details.
+private struct BuildDetailView: View {
+    @Environment(AppController.self) private var controller
+    @Environment(\.dismiss) private var dismiss
+    let recordID: UUID
+
+    var body: some View {
+        Group {
+            if let record = controller.buildHistory.record(id: recordID) {
+                content(record)
+            } else {
+                VStack(spacing: 12) {
+                    Text("This build is no longer in the history.")
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                }
+                .padding(40)
+            }
+        }
+        .frame(width: 600, height: 580)
+    }
+
+    private func content(_ record: BuildRecord) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                BuildStatusIcon(status: record.status).font(.title2).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(record.displayFrameName).font(.title3.weight(.semibold))
+                    Text(statusLine(record)).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if record.status == .running {
+                    Button("Stop", role: .destructive) { controller.stopFigmaBuild() }
+                }
+                if let url = URL(string: record.url) {
+                    Button("Open in Figma") { NSWorkspace.shared.open(url) }
+                }
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(16)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    DetailSection("Result") {
+                        Text(record.message.isEmpty ? (record.status == .running ? "Still building…" : "No message.") : record.message)
+                            .textSelection(.enabled)
+                    }
+                    DetailSection("Prompt", trailing: {
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(record.prompt, forType: .string)
+                        }
+                        .controlSize(.small)
+                    }) {
+                        Text(record.prompt)
+                            .font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    if !record.plan.isEmpty {
+                        DetailSection("Approved plan") {
+                            Text(record.plan).textSelection(.enabled)
+                        }
+                    }
+                    DetailSection("Steps (\(record.steps.count))") {
+                        if record.steps.isEmpty {
+                            Text("No steps recorded.").foregroundStyle(.secondary)
+                        } else {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(record.steps.enumerated()), id: \.offset) { _, step in
+                                    HStack(spacing: 10) {
+                                        Text("+" + durationText(step.date.timeIntervalSince(record.startedAt)))
+                                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                            .frame(width: 56, alignment: .trailing)
+                                        Text(step.label).font(.callout)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    DetailSection("Details") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            LabeledContent("Model", value: record.model)
+                            LabeledContent("Started", value: record.startedAt.formatted(date: .abbreviated, time: .shortened))
+                            if let duration = record.duration {
+                                LabeledContent("Duration", value: durationText(duration))
+                            }
+                            LabeledContent("Figma file", value: record.fileKey)
+                            if let node = record.nodeID { LabeledContent("Frame node", value: node) }
+                        }
+                        .font(.callout)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func statusLine(_ record: BuildRecord) -> String {
+        let when = record.startedAt.formatted(date: .abbreviated, time: .shortened)
+        switch record.status {
+        case .running: return "Running · started \(when)"
+        case .succeeded: return "Finished · \(when)" + (record.duration.map { " · \(durationText($0))" } ?? "")
+        case .failed: return "Failed · \(when)"
+        case .stopped: return "Stopped · \(when)"
+        }
+    }
+}
+
+private struct DetailSection<Content: View, Trailing: View>: View {
+    let title: String
+    let trailing: Trailing
+    let content: Content
+
+    init(_ title: String, @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.trailing = trailing()
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                trailing
+            }
+            content
+        }
+    }
+}
+
+extension DetailSection where Trailing == EmptyView {
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.init(title, trailing: { EmptyView() }, content: content)
     }
 }
 
