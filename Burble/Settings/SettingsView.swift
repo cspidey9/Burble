@@ -51,6 +51,11 @@ private struct GeneralSettings: View {
                 }
             }
             Section("Output") {
+                Toggle(isOn: $prefs.showInDock) {
+                    Text("Show in Dock")
+                    Text("Burble always stays in the menu bar. Turn this on to also keep it in the Dock; clicking the Dock icon opens Settings.")
+                }
+                .onChange(of: prefs.showInDock) { _, _ in controller.applyDockVisibility() }
                 Toggle("Add a space after each dictation", isOn: $prefs.addTrailingSpace)
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in setLaunchAtLogin(enabled) }

@@ -62,6 +62,7 @@ final class Preferences {
         static let claudeModel = "claudeModel"
         static let whisperModel = "whisperModel"
         static let playSounds = "playSounds"
+        static let showInDock = "showInDock"
         static let startSound = "startSound"
         static let stopSound = "stopSound"
         static let soundVolume = "soundVolume"
@@ -82,6 +83,8 @@ final class Preferences {
     var claudeModel: String { didSet { defaults.set(claudeModel, forKey: Key.claudeModel) } }
     var whisperModel: String { didSet { defaults.set(whisperModel, forKey: Key.whisperModel) } }
     var playSounds: Bool { didSet { defaults.set(playSounds, forKey: Key.playSounds) } }
+    /// Also show a Dock icon (Burble always lives in the menu bar).
+    var showInDock: Bool { didSet { defaults.set(showInDock, forKey: Key.showInDock) } }
     var startSound: DictationSound { didSet { defaults.set(startSound.rawValue, forKey: Key.startSound) } }
     var stopSound: DictationSound { didSet { defaults.set(stopSound.rawValue, forKey: Key.stopSound) } }
     /// 0…1, applied to both cues.
@@ -107,6 +110,7 @@ final class Preferences {
         claudeModel = defaults.string(forKey: Key.claudeModel) ?? ClaudeMessages.defaultModel
         whisperModel = defaults.string(forKey: Key.whisperModel) ?? Self.defaultWhisperModel
         playSounds = defaults.bool(forKey: Key.playSounds)
+        showInDock = defaults.bool(forKey: Key.showInDock)
         startSound = defaults.string(forKey: Key.startSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStart
         stopSound = defaults.string(forKey: Key.stopSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStop
         soundVolume = DictationSound.clampedVolume(defaults.double(forKey: Key.soundVolume))

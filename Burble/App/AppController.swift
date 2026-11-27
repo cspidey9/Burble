@@ -125,6 +125,19 @@ final class AppController {
         return combo.displayString
     }
 
+    /// Shows or hides the Dock icon to match the setting.
+    func applyDockVisibility() {
+        NSApplication.shared.setActivationPolicy(preferences.showInDock ? .regular : .accessory)
+        // Hiding the Dock icon can push the Settings window behind other apps; bring it back.
+        NSApplication.shared.activate()
+    }
+
+    /// Opens (or focuses) the Settings window, e.g. when the Dock icon is clicked.
+    func openSettingsWindow() {
+        NSApplication.shared.activate()
+        NSApplication.shared.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    }
+
     /// Stops the hotkey from firing, e.g. while a new shortcut is being recorded.
     func setHotkeyPaused(_ paused: Bool) {
         if paused { abortRecording() }

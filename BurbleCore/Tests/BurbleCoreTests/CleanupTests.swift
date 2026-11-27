@@ -13,6 +13,29 @@ final class CleanupTests: XCTestCase {
         XCTAssertEqual(CleanupPrompt.sanitize(output: "<transcript>\nHi.\n</transcript>", original: "hi"), "Hi.")
     }
 
+    func testSanitizeStripsModelPreamble() {
+        let original = "add a show in dock setting"
+        XCTAssertEqual(CleanupPrompt.sanitize(output: "Sure, here is the cleaned text:\n\nAdd a show in Dock setting.",
+                                              original: original),
+                       "Add a show in Dock setting.")
+        XCTAssertEqual(CleanupPrompt.sanitize(output: "Here's the cleaned-up transcript: Add a show in Dock setting.",
+                                              original: original),
+                       "Add a show in Dock setting.")
+        XCTAssertEqual(CleanupPrompt.sanitize(output: "Corrected text:\nAdd a show in Dock setting.", original: original),
+                       "Add a show in Dock setting.")
+    }
+
+    func testSanitizeKeepsDictatedLeadIns() {
+        // Not about "the text", so it's the speaker's own words.
+        XCTAssertEqual(CleanupPrompt.sanitize(output: "Here's the plan: we ship Monday.",
+                                              original: "here's the plan we ship monday"),
+                       "Here's the plan: we ship Monday.")
+        // The speaker really said it.
+        XCTAssertEqual(CleanupPrompt.sanitize(output: "Here is the text: hello.",
+                                              original: "here is the text: hello"),
+                       "Here is the text: hello.")
+    }
+
     func testSanitizeFallsBackOnEmptyOrRunawayOutput() {
         XCTAssertEqual(CleanupPrompt.sanitize(output: "  ", original: "raw"), "raw")
         let essay = String(repeating: "Here is a long answer. ", count: 20)
