@@ -35,7 +35,7 @@ xcodegen generate
 open Burble.xcodeproj
 ```
 
-In Xcode: select the **Burble** target › *Signing & Capabilities* › choose your personal team, then press ⌘R.
+In Xcode, press ⌘R. (The signing team is set in `project.yml` as `DEVELOPMENT_TEAM`; change it there if you build with a different Apple ID.)
 
 On first launch:
 

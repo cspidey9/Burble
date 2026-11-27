@@ -46,6 +46,7 @@ targets:
         SWIFT_VERSION: "5.0"
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic
-        # Set your Apple ID team in Xcode (Signing & Capabilities), or here:
-        # DEVELOPMENT_TEAM: XXXXXXXXXX
+        # Signing team, saved here so `xcodegen generate` keeps it and macOS
+        # keeps Burble's permissions across rebuilds.
+        DEVELOPMENT_TEAM: G2R56R5MSB
     scheme: {}
