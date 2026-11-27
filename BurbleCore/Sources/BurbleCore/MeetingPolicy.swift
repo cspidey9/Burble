@@ -51,7 +51,7 @@ public enum MeetingPolicy {
         let id = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return .emptyBundleID }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_"))
-        guard id.contains("."), id.unicodeScalars.allSatisfy { allowed.contains($0) } else { return .invalidBundleID }
+        guard id.contains("."), id.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return .invalidBundleID }
         if let existing = list.first(where: { $0.bundleID.caseInsensitiveCompare(id) == .orderedSame }) {
             return .alreadyWatched(name: existing.name)
         }
