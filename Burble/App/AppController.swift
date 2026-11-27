@@ -364,6 +364,7 @@ final class AppController {
             pipelineGeneration += 1
             resolvePick(.cancelled)
             resolveFigma(.cancel)
+            figmaRunner.stopPreflight()
             statusModel.phase = .idle
             hud.hide()
             resetGestures()
@@ -544,19 +545,32 @@ final class AppController {
 
                 // Prompt dictated in Figma: offer to build it with FigmaClaud.
                 if mode == .prompt, attempt.notice == nil, self.shouldOfferFigma(frontApp: frontApp) {
-                    switch await self.chooseFigmaAction() {
-                    case .run:
+                    switch await self.askFigma(.figmaConfirm) {
+                    case .run, .retry:
                         guard isCurrent else { return }
-                        self.lastTranscript = text
-                        attempt.outcome = .sentToFigma
-                        await self.startFigmaBuild(prompt: text)
-                        return
+                        switch await self.runFigmaFlow(prompt: text, generation: generation) {
+                        case .started:
+                            self.lastTranscript = text
+                            attempt.outcome = .sentToFigma
+                            return
+                        case .paste:
+                            break // fall through to pasting the prompt
+                        case let .failed(message):
+                            self.lastTranscript = text
+                            attempt.outcome = .cancelled
+                            attempt.notice = message
+                            return
+                        case .cancelled:
+                            attempt.outcome = .cancelled
+                            return
+                        }
                     case .paste:
-                        guard isCurrent else { return }
+                        break
                     case .cancel:
                         attempt.outcome = .cancelled
                         return
                     }
+                    guard isCurrent else { return }
                 }
 
                 self.lastTranscript = text
@@ -659,17 +673,25 @@ final class AppController {
         return FigmaLinkGrabber.figmaBundleIDs.contains(frontApp) && !figmaRunner.isRunning
     }
 
-    /// Asks "Build this in Figma?" in the HUD. ⌥Return runs, ⌥P pastes.
-    private func chooseFigmaAction() async -> FigmaDecision {
-        await withCheckedContinuation { (continuation: CheckedContinuation<FigmaDecision, Never>) in
+    enum FigmaFlowResult: Equatable {
+        case started, paste, cancelled
+        case failed(String)
+    }
+
+    /// Shows a FigmaClaud question in the HUD and waits for the answer.
+    /// ⌥Return is the main action (Run / Build / Try again), ⌥P pastes, ✕ cancels.
+    private func askFigma(_ mode: HUDModel.Mode) async -> FigmaDecision {
+        let primary: FigmaDecision
+        if case .figmaWarning = mode { primary = .retry } else { primary = .run }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<FigmaDecision, Never>) in
             MainActor.assumeIsolated {
                 self.pendingFigma = continuation
-                self.hud.show(mode: .figmaConfirm)
+                self.hud.show(mode: mode)
                 self.hotkeyMonitor.keyInterceptor = { [weak self] code, modifiers in
                     guard let self, self.pendingFigma != nil, modifiers == [.option] else { return false }
                     switch code {
-                    case 36, 76: self.resolveFigma(.run)   // Return, keypad Enter
-                    case 35: self.resolveFigma(.paste)     // P
+                    case 36, 76: self.resolveFigma(primary)   // Return, keypad Enter
+                    case 35: self.resolveFigma(.paste)        // P
                     default: return false
                     }
                     return true
@@ -686,30 +708,87 @@ final class AppController {
         continuation.resume(returning: decision)
     }
 
-    /// Reads the open file's link and starts Claude Code in the background.
-    private func startFigmaBuild(prompt: String) async {
+    /// Requires a selected frame, checks it read-only, and builds only after the plan is approved.
+    /// Burble never picks a location itself and never writes without that approval.
+    private func runFigmaFlow(prompt: String, generation: Int) async -> FigmaFlowResult {
+        func isCurrent() -> Bool { pipelineGeneration == generation }
         guard let claude = FigmaClaudRunner.findClaude(preferred: preferences.claudePath) else {
             lastFigmaResult = "⚠︎ Claude Code wasn't found. Set its location in Settings › FigmaClaud."
-            hud.flash("Claude Code not found")
-            return
-        }
-        guard let link = await FigmaLinkGrabber.grab() else {
-            lastFigmaResult = "⚠︎ Couldn't read the Figma file's link. In Figma, press ⌘L (Copy link), then try again."
-            hud.flash("Couldn't get the Figma link")
-            return
+            return .failed("Claude Code not found")
         }
         let tools = preferences.figmaAllowedTools.split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let plan = FigmaBuildPlan(prompt: prompt, link: link, model: preferences.figmaModel, allowedTools: tools)
-        do {
-            try figmaRunner.start(plan: plan, claudePath: claude)
-            figmaBuild = FigmaBuildStatus(step: "Starting Claude Code", steps: 0, startedAt: Date())
-            lastFigmaResult = nil
-            hud.flash("Building in Figma…", symbol: "hammer.fill", seconds: 2.5)
-        } catch {
-            lastFigmaResult = "⚠︎ Couldn't start Claude Code: \(error.localizedDescription)"
-            hud.flash("Couldn't start Claude Code")
+
+        while isCurrent() {
+            // 1. Which file and node are selected? (Copies the link, then restores the clipboard.)
+            hud.show(mode: .working("Reading your selection…"))
+            guard let link = await FigmaLinkGrabber.grab() else {
+                let decision = await askFigma(.figmaWarning(
+                    title: "Couldn't read the Figma link",
+                    detail: "Keep Figma in front with a frame selected, then try again."))
+                if decision == .retry { continue }
+                return decision == .paste ? .paste : .cancelled
+            }
+            guard isCurrent() else { return .cancelled }
+            guard link.nodeID != nil else {
+                let decision = await askFigma(.figmaWarning(
+                    title: "Select a frame first",
+                    detail: "FigmaClaud only builds inside a frame you select. Select one in Figma, then try again."))
+                if decision == .retry { continue }
+                return decision == .paste ? .paste : .cancelled
+            }
+
+            // 2. Read-only check: is it a frame? Figma's editing tools are blocked for this step.
+            hud.show(mode: .working("Checking your selection…"))
+            let check: FigmaPreflightResult
+            do {
+                check = try await figmaRunner.preflight(
+                    FigmaPreflight(prompt: prompt, link: link, model: preferences.figmaModel, allowedTools: tools),
+                    claudePath: claude)
+            } catch {
+                guard isCurrent(), !(error is CancellationError) else { return .cancelled }
+                let decision = await askFigma(.figmaWarning(title: "Couldn't check the selection",
+                                                            detail: error.localizedDescription))
+                if decision == .retry { continue }
+                return decision == .paste ? .paste : .cancelled
+            }
+            guard isCurrent() else { return .cancelled }
+            guard check.isFrame else {
+                let name = check.nodeName.isEmpty ? "The selection" : "“\(check.nodeName)”"
+                let kind = check.nodeType.isEmpty ? "not a frame" : "a \(check.nodeType.lowercased()), not a frame"
+                let decision = await askFigma(.figmaWarning(
+                    title: "Select a frame first",
+                    detail: "\(name) is \(kind). Select a frame in Figma, then try again."))
+                if decision == .retry { continue }
+                return decision == .paste ? .paste : .cancelled
+            }
+
+            // 3. Approve the plan. Nothing has been written yet.
+            switch await askFigma(.figmaPlan(frameName: check.nodeName, plan: check.plan)) {
+            case .run:
+                guard isCurrent() else { return .cancelled }
+                let plan = FigmaBuildPlan(prompt: prompt, link: link, frameName: check.nodeName,
+                                          approvedPlan: check.plan, model: preferences.figmaModel,
+                                          allowedTools: tools)
+                do {
+                    try figmaRunner.start(plan: plan, claudePath: claude)
+                    figmaBuild = FigmaBuildStatus(step: "Starting Claude Code", steps: 0, startedAt: Date())
+                    lastFigmaResult = nil
+                    hud.flash("Building in Figma…", symbol: "hammer.fill", seconds: 2.5)
+                    return .started
+                } catch {
+                    lastFigmaResult = "⚠︎ Couldn't start Claude Code: \(error.localizedDescription)"
+                    return .failed("Couldn't start Claude Code")
+                }
+            case .paste:
+                return .paste
+            case .retry:
+                continue
+            case .cancel:
+                return .cancelled
+            }
         }
+        return .cancelled
     }
 
     func stopFigmaBuild() {

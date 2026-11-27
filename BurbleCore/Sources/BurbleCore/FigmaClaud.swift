@@ -28,53 +28,176 @@ public struct FigmaLink: Equatable, Sendable {
     }
 }
 
-/// Settings for one FigmaClaud run.
+/// Figma MCP tools that only read, and tools that change files.
+public enum FigmaTools {
+    public static let readOnly = ["create_session", "get_metadata", "get_screenshot", "get_design_context",
+                                  "search_design_system", "get_variable_defs", "get_libraries",
+                                  "get_code_connect_map", "whoami"]
+    public static let writing = ["use_figma", "generate_figma_design", "create_new_file", "upload_assets",
+                                 "send_code_to_figma", "html_to_figma", "add_code_connect_map", "create_branch",
+                                 "send_code_connect_mappings", "generate_diagram"]
+
+    /// The Figma MCP server's name, taken from the allowed-tool rules ("mcp__figma-remote" → "figma-remote").
+    public static func serverName(in allowedTools: [String]) -> String {
+        let figma = allowedTools.first { $0.lowercased().contains("figma") } ?? "mcp__figma-remote"
+        let trimmed = figma.hasPrefix("mcp__") ? String(figma.dropFirst(5)) : figma
+        return trimmed.components(separatedBy: "__").first ?? trimmed
+    }
+}
+
+/// Tools a FigmaClaud run never needs; denied outright as a safety net.
+let deniedCoreTools = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"]
+
+/// Step 1, read only: confirm the selection is a frame and draft a plan for approval.
+public struct FigmaPreflight: Equatable, Sendable {
+    public var prompt: String
+    public var link: FigmaLink
+    public var model: String
+    public var allowedTools: [String]
+
+    public init(prompt: String, link: FigmaLink, model: String = "sonnet",
+                allowedTools: [String] = ["mcp__figma-remote"]) {
+        self.prompt = prompt
+        self.link = link
+        self.model = model
+        self.allowedTools = allowedTools
+    }
+
+    public var systemPrompt: String {
+        """
+        You are checking a Figma selection before anything is built. Do not change the file in any way.
+
+        File key: \(link.fileKey). Selected node: \(link.nodeID ?? "none").
+        1. Read the selected node with the Figma tools.
+        2. Report its type exactly as Figma names it (FRAME, TEXT, GROUP, SECTION, COMPONENT, INSTANCE, CANVAS and so on) and its name.
+        3. If it is a FRAME, write a plan of two to four sentences describing what you would build inside that \
+        frame for the user's request, using the file's existing components and styles where they fit. \
+        If it is not a FRAME, leave the plan empty.
+        """
+    }
+
+    public static func jsonSchema() -> [String: Any] {
+        let properties: [String: Any] = [
+            "node_type": ["type": "string"],
+            "node_name": ["type": "string"],
+            "plan": ["type": "string"],
+        ]
+        return ["type": "object", "additionalProperties": false,
+                "required": Array(properties.keys).sorted(), "properties": properties]
+    }
+
+    /// Arguments for `claude`: only read-only Figma tools are allowed; editing tools are denied.
+    public var arguments: [String] {
+        let server = FigmaTools.serverName(in: allowedTools)
+        let schema = (try? JSONSerialization.data(withJSONObject: Self.jsonSchema(), options: [.sortedKeys]))
+            .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        var args = ["-p", "Request to plan (do not build it yet):\n\(prompt)",
+                    "--output-format", "json",
+                    "--json-schema", schema,
+                    "--append-system-prompt", systemPrompt,
+                    "--max-turns", "8",
+                    "--no-session-persistence",
+                    "--allowedTools", FigmaTools.readOnly.map { "mcp__\(server)__\($0)" }.joined(separator: ","),
+                    "--disallowedTools", (deniedCoreTools + FigmaTools.writing.map { "mcp__\(server)__\($0)" })
+                        .joined(separator: ",")]
+        if !model.isEmpty { args += ["--model", model] }
+        return args
+    }
+}
+
+public struct FigmaPreflightResult: Equatable, Sendable {
+    public var nodeType: String
+    public var nodeName: String
+    public var plan: String
+
+    public init(nodeType: String, nodeName: String, plan: String) {
+        self.nodeType = nodeType
+        self.nodeName = nodeName
+        self.plan = plan
+    }
+
+    public var isFrame: Bool { nodeType.trimmingCharacters(in: .whitespaces).uppercased() == "FRAME" }
+
+    public enum ParseError: Error, LocalizedError, Equatable {
+        case notJSON
+        case failed(String)
+        case missingResult
+
+        public var errorDescription: String? {
+            switch self {
+            case .notJSON: return "Claude Code returned something unexpected."
+            case let .failed(message): return message
+            case .missingResult: return "Claude Code didn't report what is selected."
+            }
+        }
+    }
+
+    /// Parses `claude -p --output-format json --json-schema …` output.
+    public static func parse(_ data: Data) throws -> FigmaPreflightResult {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw ParseError.notJSON
+        }
+        if json["is_error"] as? Bool == true {
+            throw ParseError.failed(json["result"] as? String ?? "The selection check failed (\(json["subtype"] as? String ?? "error")).")
+        }
+        guard let output = json["structured_output"] as? [String: Any],
+              let type = output["node_type"] as? String else { throw ParseError.missingResult }
+        return FigmaPreflightResult(nodeType: type,
+                                    nodeName: output["node_name"] as? String ?? "",
+                                    plan: output["plan"] as? String ?? "")
+    }
+}
+
+/// Step 2, after the user approves: build inside the selected frame.
 public struct FigmaBuildPlan: Equatable, Sendable {
     public var prompt: String
     public var link: FigmaLink
+    public var frameName: String
+    /// The plan the user approved.
+    public var approvedPlan: String
     /// Claude Code model alias or name, or "" for the user's Claude Code default.
     public var model: String
     /// Claude Code permission rules for the tools the build may use, e.g. "mcp__figma-remote".
     public var allowedTools: [String]
     public var maxTurns: Int
 
-    public init(prompt: String, link: FigmaLink, model: String = "sonnet",
-                allowedTools: [String] = ["mcp__figma-remote"], maxTurns: Int = 60) {
+    public init(prompt: String, link: FigmaLink, frameName: String = "", approvedPlan: String = "",
+                model: String = "sonnet", allowedTools: [String] = ["mcp__figma-remote"], maxTurns: Int = 60) {
         self.prompt = prompt
         self.link = link
+        self.frameName = frameName
+        self.approvedPlan = approvedPlan
         self.model = model
         self.allowedTools = allowedTools
         self.maxTurns = maxTurns
     }
 
-    /// Tools a design build never needs; denied outright as a safety net.
-    public static let deniedTools = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"]
+    public static var deniedTools: [String] { deniedCoreTools }
 
     /// Instructions appended to Claude Code's system prompt for the build.
     public var systemPrompt: String {
-        let target: String
-        if let node = link.nodeID {
-            target = "Figma file key \(link.fileKey). The user has node \(node) selected; place the new frame to the right of it."
-        } else {
-            target = "Figma file key \(link.fileKey). Nothing is selected; place the new frame to the right of the existing content on the current page."
-        }
-        return """
-        You are FigmaClaud, building designs directly in the user's Figma file with the Figma MCP tools. \
-        The user dictated the request by voice and is watching the canvas, so work only in Figma and keep text replies short.
+        let frame = frameName.isEmpty ? "the selected frame" : "the frame “\(frameName)”"
+        var text = """
+        You are FigmaClaud, building a design in the user's Figma file with the Figma MCP tools. \
+        The user dictated the request, checked the plan below and approved building it, and is watching the canvas.
 
-        Target: \(target)
+        Where to build: file key \(link.fileKey), inside \(frame) (node \(link.nodeID ?? "unknown")). \
+        Put everything you create inside this frame, because the user chose it as the place for the design. \
+        Leave every layer outside this frame exactly as it is, and create nothing at the top level of the page. \
+        If that node is missing or is not a frame, stop without changing anything and say so.
 
         How to build:
-        1. Read before you write: look at the page structure, the selected node and the file's design system \
-        (components, text styles, color and spacing variables) so the result matches what is already there.
-        2. Create one new top-level frame named "FigmaClaud – " followed by a short title for the request, \
-        with a 100 px gap from its neighbor. Build everything inside that frame. When the request clearly asks to \
-        change the selected node itself, edit it in place instead.
-        3. Use auto layout, existing components and variables wherever they fit, and give layers clear names.
-        4. Leave every layer outside your frame unchanged, because the file belongs to the user.
-        5. When done, take a screenshot of your frame, fix obvious problems, then reply with one or two sentences \
+        1. Read the frame and the file's design system (components, text styles, color and spacing variables) \
+        so the result matches what is already there.
+        2. Build the approved plan inside the frame, using auto layout, existing components and variables where they fit, \
+        and clear layer names.
+        3. When done, take a screenshot of the frame, fix obvious problems, then reply with one or two sentences \
         describing what you built.
         """
+        if !approvedPlan.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            text += "\n\nApproved plan:\n\(approvedPlan)"
+        }
+        return text
     }
 
     /// Arguments for `claude`, without the executable.

@@ -30,9 +30,50 @@ final class FigmaClaudTests: XCTestCase {
         XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--model")) + 1], "sonnet")
         XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--allowedTools")) + 1], "mcp__figma-remote")
         XCTAssertTrue(args[try XCTUnwrap(args.firstIndex(of: "--disallowedTools")) + 1].contains("Bash"))
-        XCTAssertTrue(plan.systemPrompt.contains("Figma file key Key1"))
+        XCTAssertTrue(plan.systemPrompt.contains("file key Key1"))
         XCTAssertTrue(plan.systemPrompt.contains("node 1:2"))
+        XCTAssertTrue(plan.systemPrompt.contains("create nothing at the top level"))
         XCTAssertFalse(FigmaBuildPlan(prompt: "x", link: link, model: "").arguments.contains("--model"))
+    }
+
+    func testBuildPromptNamesFrameAndPlan() {
+        let link = FigmaLink(fileKey: "K", nodeID: "3:4", url: "u")
+        let plan = FigmaBuildPlan(prompt: "x", link: link, frameName: "Login screen", approvedPlan: "Add a card.")
+        XCTAssertTrue(plan.systemPrompt.contains("inside the frame “Login screen” (node 3:4)"))
+        XCTAssertTrue(plan.systemPrompt.hasSuffix("Approved plan:\nAdd a card."))
+    }
+
+    func testPreflightIsReadOnly() throws {
+        let link = FigmaLink(fileKey: "K", nodeID: "3:4", url: "u")
+        let args = FigmaPreflight(prompt: "make a card", link: link, allowedTools: ["mcp__figma-remote", "mcp__fluentui"]).arguments
+        let allowed = args[try XCTUnwrap(args.firstIndex(of: "--allowedTools")) + 1]
+        let denied = args[try XCTUnwrap(args.firstIndex(of: "--disallowedTools")) + 1]
+        XCTAssertTrue(allowed.contains("mcp__figma-remote__get_metadata"))
+        XCTAssertFalse(allowed.contains("use_figma"))
+        XCTAssertFalse(allowed.contains("fluentui"))
+        XCTAssertTrue(denied.contains("mcp__figma-remote__use_figma"))
+        XCTAssertTrue(denied.contains("Bash"))
+        XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--output-format")) + 1], "json")
+        let schemaText = args[try XCTUnwrap(args.firstIndex(of: "--json-schema")) + 1]
+        XCTAssertTrue(schemaText.contains("node_type"))
+        XCTAssertEqual(FigmaTools.serverName(in: ["mcp__fluentui", "mcp__my-figma"]), "my-figma")
+    }
+
+    func testParsesPreflightOutput() throws {
+        let ok = #"{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"node_type":"FRAME","node_name":"Login screen","plan":"Add a card."}}"#
+        let result = try FigmaPreflightResult.parse(Data(ok.utf8))
+        XCTAssertTrue(result.isFrame)
+        XCTAssertEqual(result.nodeName, "Login screen")
+
+        let text = #"{"is_error":false,"structured_output":{"node_type":"TEXT","node_name":"Title","plan":""}}"#
+        XCTAssertFalse(try FigmaPreflightResult.parse(Data(text.utf8)).isFrame)
+
+        let failed = #"{"is_error":true,"subtype":"error_max_turns","result":"Ran out of turns"}"#
+        XCTAssertThrowsError(try FigmaPreflightResult.parse(Data(failed.utf8))) {
+            XCTAssertEqual($0 as? FigmaPreflightResult.ParseError, .failed("Ran out of turns"))
+        }
+        XCTAssertThrowsError(try FigmaPreflightResult.parse(Data("nope".utf8)))
+        XCTAssertThrowsError(try FigmaPreflightResult.parse(Data(#"{"is_error":false}"#.utf8)))
     }
 
     func testEnvironmentRemovesAPIKeysAndExtendsPath() {

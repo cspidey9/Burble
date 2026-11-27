@@ -18,6 +18,7 @@ final class FigmaClaudRunner {
     private var lastText = ""
     private var result: (success: Bool, text: String)?
     private var stopRequested = false
+    private var preflightProcess: Process?
 
     var isRunning: Bool { process?.isRunning == true }
 
@@ -42,11 +43,7 @@ final class FigmaClaudRunner {
         result = nil
         stopRequested = false
 
-        // Run in an empty folder so no project's CLAUDE.md or settings change the build.
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Burble/FigmaClaud", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-
+        let folder = try Self.workFolder()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: claudePath)
         process.arguments = plan.arguments
@@ -77,6 +74,62 @@ final class FigmaClaudRunner {
         try process.run()
         self.process = process
         onProgress?("Starting Claude Code", 0)
+    }
+
+    /// An empty folder to run in, so no project's CLAUDE.md or settings change the run.
+    private static func workFolder() throws -> URL {
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Burble/FigmaClaud", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Step 1, read only: asks Claude Code what is selected and for a plan. Figma's editing
+    /// tools are denied for this run, so it can't change the file.
+    func preflight(_ check: FigmaPreflight, claudePath: String) async throws -> FigmaPreflightResult {
+        let folder = try Self.workFolder()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: claudePath)
+        process.arguments = check.arguments
+        process.environment = FigmaBuildPlan.environment(from: ProcessInfo.processInfo.environment,
+                                                         home: NSHomeDirectory())
+        process.currentDirectoryURL = folder
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let out = Pipe()
+        process.standardOutput = out
+        let collected = DataBox()
+        out.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if !chunk.isEmpty { collected.append(chunk) }
+        }
+
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<FigmaPreflightResult, Error>) in
+            process.terminationHandler = { finished in
+                out.fileHandleForReading.readabilityHandler = nil
+                if let rest = try? out.fileHandleForReading.readToEnd() { collected.append(rest) }
+                if finished.terminationReason == .uncaughtSignal {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                do {
+                    continuation.resume(returning: try FigmaPreflightResult.parse(collected.data))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+            do {
+                try process.run()
+                MainActor.assumeIsolated { self.preflightProcess = process }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
+    func stopPreflight() {
+        if let preflightProcess, preflightProcess.isRunning { preflightProcess.terminate() }
+        preflightProcess = nil
     }
 
     func stop() {
@@ -125,6 +178,24 @@ final class FigmaClaudRunner {
             let tail = stderr.split(separator: "\n").suffix(3).joined(separator: " ")
             onFinish?(false, tail.isEmpty ? "Claude Code exited with status \(status)." : tail)
         }
+    }
+}
+
+/// Thread-safe byte buffer for collecting a process's output.
+private final class DataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Data()
+
+    func append(_ chunk: Data) {
+        lock.lock()
+        storage.append(chunk)
+        lock.unlock()
+    }
+
+    var data: Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
     }
 }
 

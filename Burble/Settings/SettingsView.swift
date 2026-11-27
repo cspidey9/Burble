@@ -601,7 +601,7 @@ private struct FigmaClaudSettings: View {
             Section {
                 Toggle("Offer to build prompts in Figma", isOn: $prefs.figmaClaudEnabled)
             } footer: {
-                Text("With Figma in front, hold the prompt key and describe a design. Burble writes the prompt, asks “Build this in Figma?”, then has Claude Code build it in the open file with your Figma MCP connection. Builds run on your Claude plan (Max), not API billing: Burble removes any API key from Claude Code's environment.")
+                Text("Select a frame in Figma, hold the prompt key and describe a design. Burble writes the prompt and asks “Build this in Figma?”. It then checks, read-only, that a frame is selected and shows a plan. Nothing is written until you click “Build in this frame”, and Claude builds only inside that frame. Builds run on your Claude plan (Max), not API billing: Burble removes any API key from Claude Code's environment.")
             }
 
             Section("Claude Code") {
@@ -639,7 +639,7 @@ private struct FigmaClaudSettings: View {
                 } else {
                     Text("No builds yet.").foregroundStyle(.secondary)
                 }
-                Text("New designs go in a new frame named “FigmaClaud – …” beside your selection. Undo with File › Show Version History.")
+                Text("Designs are built inside the frame you selected and approved. Undo with File › Show Version History.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

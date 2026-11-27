@@ -9,7 +9,7 @@ enum PromptPick: Equatable {
 
 /// The user's answer when a prompt is dictated in Figma.
 enum FigmaDecision: Equatable {
-    case run, paste, cancel
+    case run, paste, cancel, retry
 }
 
 @MainActor
@@ -25,6 +25,12 @@ final class HUDModel {
         case compare(faithful: String, enhanced: String, summary: String)
         /// Prompt mode in Figma: build it with FigmaClaud, or paste the prompt?
         case figmaConfirm
+        /// A cancellable step in progress, e.g. "Checking your selection…".
+        case working(String)
+        /// Something needs fixing first, e.g. no frame selected. Offers Try again.
+        case figmaWarning(title: String, detail: String)
+        /// The read-only check passed: approve the plan before anything is written.
+        case figmaPlan(frameName: String, plan: String)
     }
     var mode: Mode = .recording
     var level: Float = 0
@@ -36,13 +42,16 @@ final class HUDModel {
     @ObservationIgnored var onPick: ((PromptPick) -> Void)?
     /// Called when "Compare" is clicked.
     @ObservationIgnored var onExpand: (() -> Void)?
-    /// Called when Run in Figma / Paste instead is clicked.
+    /// Called when Run in Figma / Build / Paste instead / Try again is clicked.
     @ObservationIgnored var onFigmaDecision: ((FigmaDecision) -> Void)?
 
     static func size(for mode: Mode) -> NSSize {
         switch mode {
         case .choice: return NSSize(width: 500, height: 56)
         case .figmaConfirm: return NSSize(width: 470, height: 56)
+        case .working: return NSSize(width: 300, height: 44)
+        case .figmaWarning: return NSSize(width: 560, height: 64)
+        case .figmaPlan: return NSSize(width: 600, height: 300)
         case .compare: return NSSize(width: 840, height: 460)
         default: return NSSize(width: 210, height: 44)
         }
@@ -64,7 +73,7 @@ final class RecordingHUD {
         hideWork = nil
         switch mode {
         case .recording, .locked, .processing, .message: model.level = 0
-        case .choice, .compare, .figmaConfirm: break
+        case .choice, .compare, .figmaConfirm, .working, .figmaWarning, .figmaPlan: break
         }
         model.mode = mode
         let panel = self.panel ?? makePanel()
@@ -141,6 +150,10 @@ private struct HUDView: View {
                 ChoiceBar(model: model, summary: summary, secondsLeft: secondsLeft, totalSeconds: total)
             case .figmaConfirm:
                 FigmaConfirmBar(model: model)
+            case let .figmaWarning(title, detail):
+                FigmaWarningBar(model: model, title: title, detail: detail)
+            case let .figmaPlan(frameName, plan):
+                FigmaPlanCard(model: model, frameName: frameName, plan: plan)
             default:
                 StatusPill(model: model)
             }
@@ -151,8 +164,10 @@ private struct HUDView: View {
     }
 
     private var isCompare: Bool {
-        if case .compare = model.mode { return true }
-        return false
+        switch model.mode {
+        case .compare, .figmaPlan: return true
+        default: return false
+        }
     }
 }
 
@@ -192,7 +207,10 @@ private struct StatusPill: View {
             case let .message(text, symbol):
                 Image(systemName: symbol).foregroundStyle(.orange)
                 Text(text).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
-            case .choice, .compare, .figmaConfirm:
+            case let .working(text):
+                ProgressView().controlSize(.small)
+                Text(text).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
+            case .choice, .compare, .figmaConfirm, .figmaWarning, .figmaPlan:
                 EmptyView()
             }
             Spacer(minLength: 4)
@@ -263,6 +281,71 @@ private struct FigmaConfirmBar: View {
         .controlSize(.small)
         .padding(.leading, 18)
         .padding(.trailing, 12)
+    }
+}
+
+/// Something must be fixed before building, e.g. select a frame.
+private struct FigmaWarningBar: View {
+    let model: HUDModel
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.callout.weight(.medium))
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 6)
+            Button("Paste instead") { model.onFigmaDecision?(.paste) }
+                .help("Paste the prompt as text (⌥P)")
+            Button("Try again") { model.onFigmaDecision?(.retry) }
+                .buttonStyle(.borderedProminent)
+                .help("Check the selection again (⌥Return)")
+            CancelButton(model: model, help: "Cancel (nothing is pasted or built)")
+        }
+        .controlSize(.small)
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+    }
+}
+
+/// The plan for the selected frame. Nothing is written until "Build in this frame" is clicked.
+private struct FigmaPlanCard: View {
+    let model: HUDModel
+    let frameName: String
+    let plan: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "hammer.fill").foregroundStyle(.purple)
+                Text("Build in “\(frameName.isEmpty ? "selected frame" : frameName)”?").font(.headline).lineLimit(1)
+                Spacer()
+                CancelButton(model: model, help: "Cancel (nothing is built)")
+            }
+            Text("Claude will build only inside this frame. Everything outside it stays as it is.")
+                .font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                Text(plan.isEmpty ? "No plan was returned." : plan)
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            HStack {
+                Spacer()
+                Button("Paste prompt instead") { model.onFigmaDecision?(.paste) }
+                    .help("Paste the prompt as text (⌥P)")
+                Button("Build in this frame") { model.onFigmaDecision?(.run) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.purple)
+                    .help("Start building (⌥Return)")
+            }
+            .controlSize(.large)
+        }
+        .padding(16)
     }
 }
 
