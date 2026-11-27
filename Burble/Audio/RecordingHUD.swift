@@ -2,6 +2,11 @@ import AppKit
 import Observation
 import SwiftUI
 
+/// The user's answer when prompt mode offers Faithful vs. Enhanced.
+enum PromptPick: Equatable {
+    case faithful, enhanced, cancelled
+}
+
 @MainActor
 @Observable
 final class HUDModel {
@@ -9,6 +14,10 @@ final class HUDModel {
         case recording, locked, processing
         /// A short notice, e.g. "No words recognized".
         case message(String, symbol: String)
+        /// Prompt mode: an Enhanced version is available. Pastes Faithful when the countdown ends.
+        case choice(summary: String, secondsLeft: Int, totalSeconds: Int)
+        /// Prompt mode: both versions side by side.
+        case compare(faithful: String, enhanced: String, summary: String)
     }
     var mode: Mode = .recording
     var level: Float = 0
@@ -16,15 +25,26 @@ final class HUDModel {
     var isPromptMode = false
     /// Called when the ✕ button is clicked.
     @ObservationIgnored var onCancel: (() -> Void)?
+    /// Called when Faithful or Enhanced is clicked.
+    @ObservationIgnored var onPick: ((PromptPick) -> Void)?
+    /// Called when "Compare" is clicked.
+    @ObservationIgnored var onExpand: (() -> Void)?
+
+    static func size(for mode: Mode) -> NSSize {
+        switch mode {
+        case .choice: return NSSize(width: 500, height: 56)
+        case .compare: return NSSize(width: 840, height: 460)
+        default: return NSSize(width: 210, height: 44)
+        }
+    }
 }
 
-/// A small floating pill near the bottom of the screen that shows Burble is
-/// listening. It never takes keyboard focus, so typing and pasting still go
-/// to your app, but its ✕ button can be clicked to cancel.
+/// A floating panel near the bottom of the screen that shows Burble is
+/// listening (and, in prompt mode, offers Faithful vs. Enhanced). It never takes
+/// keyboard focus, so typing and pasting still go to your app, but its buttons
+/// can be clicked.
 @MainActor
 final class RecordingHUD {
-    static let size = NSSize(width: 210, height: 44)
-
     let model = HUDModel()
     private var panel: NSPanel?
     private var hideWork: DispatchWorkItem?
@@ -32,10 +52,11 @@ final class RecordingHUD {
     func show(mode: HUDModel.Mode) {
         hideWork?.cancel()
         hideWork = nil
+        if case .choice = mode {} else if case .compare = mode {} else { model.level = 0 }
         model.mode = mode
-        model.level = 0
         let panel = self.panel ?? makePanel()
         self.panel = panel
+        panel.setContentSize(HUDModel.size(for: mode))
         position(panel)
         panel.orderFrontRegardless()
     }
@@ -57,7 +78,7 @@ final class RecordingHUD {
     }
 
     private func makePanel() -> NSPanel {
-        let panel = HUDPanel(contentRect: NSRect(origin: .zero, size: Self.size),
+        let panel = HUDPanel(contentRect: NSRect(origin: .zero, size: HUDModel.size(for: .recording)),
                              styleMask: [.borderless, .nonactivatingPanel],
                              backing: .buffered,
                              defer: false)
@@ -89,12 +110,58 @@ private final class HUDPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// Lets the ✕ respond to the first click even though the panel is never active.
+/// Lets buttons respond to the first click even though the panel is never active.
 private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 private struct HUDView: View {
+    let model: HUDModel
+
+    var body: some View {
+        let size = HUDModel.size(for: model.mode)
+        Group {
+            switch model.mode {
+            case let .compare(faithful, enhanced, summary):
+                CompareView(model: model, faithful: faithful, enhanced: enhanced, summary: summary)
+            case let .choice(summary, secondsLeft, total):
+                ChoiceBar(model: model, summary: summary, secondsLeft: secondsLeft, totalSeconds: total)
+            default:
+                StatusPill(model: model)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: isCompare ? 18 : size.height / 2,
+                                                           style: .continuous))
+    }
+
+    private var isCompare: Bool {
+        if case .compare = model.mode { return true }
+        return false
+    }
+}
+
+private struct CancelButton: View {
+    let model: HUDModel
+    var help = "Cancel dictation (nothing is pasted)"
+
+    var body: some View {
+        Button {
+            model.onCancel?()
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 18))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.secondary)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel("Cancel")
+    }
+}
+
+private struct StatusPill: View {
     let model: HUDModel
 
     var body: some View {
@@ -110,25 +177,139 @@ private struct HUDView: View {
             case let .message(text, symbol):
                 Image(systemName: symbol).foregroundStyle(.orange)
                 Text(text).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
+            case .choice, .compare:
+                EmptyView()
             }
             Spacer(minLength: 4)
-            Button {
-                model.onCancel?()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 18))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.secondary)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Cancel dictation (nothing is pasted)")
-            .accessibilityLabel("Cancel dictation")
+            CancelButton(model: model)
         }
         .padding(.leading, 18)
         .padding(.trailing, 12)
-        .frame(width: RecordingHUD.size.width, height: RecordingHUD.size.height)
-        .background(.regularMaterial, in: Capsule())
+    }
+}
+
+/// "Enhanced version available" with Faithful / Enhanced / Compare and a countdown.
+private struct ChoiceBar: View {
+    let model: HUDModel
+    let summary: String
+    let secondsLeft: Int
+    let totalSeconds: Int
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles").foregroundStyle(.purple)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Enhanced version available").font(.callout.weight(.medium))
+                Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Button("Faithful") { model.onPick?(.faithful) }
+                .help("Paste only what you said (⌥1)")
+            Button("Enhanced") { model.onPick?(.enhanced) }
+                .buttonStyle(.borderedProminent)
+                .tint(.purple)
+                .help("Paste the improved version (⌥2)")
+            Button {
+                model.onExpand?()
+            } label: {
+                Image(systemName: "rectangle.split.2x1")
+            }
+            .help("Compare side by side (⌥Space)")
+            CountdownRing(secondsLeft: secondsLeft, totalSeconds: totalSeconds)
+                .help("Faithful is pasted in \(secondsLeft) s")
+            CancelButton(model: model, help: "Cancel (nothing is pasted)")
+        }
+        .controlSize(.small)
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+    }
+}
+
+private struct CountdownRing: View {
+    let secondsLeft: Int
+    let totalSeconds: Int
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: totalSeconds > 0 ? CGFloat(secondsLeft) / CGFloat(totalSeconds) : 0)
+                .stroke(Color.purple, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 1), value: secondsLeft)
+            Text("\(secondsLeft)").font(.system(size: 10, weight: .semibold).monospacedDigit())
+        }
+        .frame(width: 22, height: 22)
+    }
+}
+
+/// Faithful and Enhanced side by side. Nothing is pasted until one is chosen.
+private struct CompareView: View {
+    let model: HUDModel
+    let faithful: String
+    let enhanced: String
+    let summary: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles").foregroundStyle(.purple)
+                Text("Choose a prompt").font(.headline)
+                Spacer()
+                CancelButton(model: model, help: "Cancel (nothing is pasted)")
+            }
+            HStack(alignment: .top, spacing: 14) {
+                PromptColumn(title: "Faithful", subtitle: "Only what you said", text: faithful,
+                             shortcut: "⌥1", prominent: false) { model.onPick?(.faithful) }
+                PromptColumn(title: "Enhanced", subtitle: summary, text: enhanced,
+                             shortcut: "⌥2", prominent: true) { model.onPick?(.enhanced) }
+            }
+            Text("Nothing is pasted until you choose. ✕ cancels.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+    }
+}
+
+private struct PromptColumn: View {
+    let title: String
+    let subtitle: String
+    let text: String
+    let shortcut: String
+    let prominent: Bool
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            ScrollView {
+                Text(text)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            Group {
+                if prominent {
+                    Button(action: action) { label }.buttonStyle(.borderedProminent).tint(.purple)
+                } else {
+                    Button(action: action) { label }.buttonStyle(.bordered)
+                }
+            }
+            .controlSize(.large)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var label: some View {
+        HStack {
+            Text("Use \(title)")
+            Text(shortcut).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 

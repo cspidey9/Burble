@@ -448,7 +448,7 @@ private struct CleanupSettings: View {
             } header: {
                 Text("Prompt mode")
             } footer: {
-                Text("Follows Anthropic's prompting best practices: clear instructions, reasons kept with each rule, one XML tag per kind of content, and nothing added that you didn't say. Uses the Claude model chosen above.")
+                Text("Follows Anthropic's prompting best practices: clear instructions, reasons kept with each rule, one XML tag per kind of content, and nothing added that you didn't say. With Claude, vague requests also get an Enhanced version: the HUD offers Faithful or Enhanced (⌥1 / ⌥2, ⌥Space to compare) and pastes Faithful after 5 seconds. Uses the Claude model chosen above.")
             }
         }
         .formStyle(.grouped)

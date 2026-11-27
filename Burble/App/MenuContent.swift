@@ -40,6 +40,9 @@ struct MenuContent: View {
         if let attempt = controller.lastAttempt {
             Divider()
             Text("Last dictation: \(attempt.summary)")
+            if let timing = attempt.timing {
+                Text(timing)
+            }
             if let heard = attempt.heard {
                 Text("Heard: “\(heard.isEmpty ? "(nothing)" : String(heard.prefix(60)))”")
             }

@@ -29,6 +29,9 @@ final class HotkeyMonitor {
         didSet { if !isEnabled { resetGesture() } }
     }
     var onAction: ((HotkeyAction) -> Void)?
+    /// While set, sees every key press first; returning true swallows it.
+    /// Used for ⌥1 / ⌥2 / ⌥Space while prompt mode offers Faithful vs. Enhanced.
+    var keyInterceptor: ((UInt16, KeyModifiers) -> Bool)?
 
     private var gesture = HotkeyGesture()
     private var comboTracker: ComboTracker?
@@ -75,6 +78,10 @@ final class HotkeyMonitor {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return false
+        }
+        if type == .keyDown, let keyInterceptor {
+            let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+            if keyInterceptor(code, KeyModifiers(cgFlags: event.flags)) { return true }
         }
         guard isEnabled, !isPaused else { return false }
         if trigger == .custom {

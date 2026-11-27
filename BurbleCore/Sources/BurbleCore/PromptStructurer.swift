@@ -215,3 +215,99 @@ public enum PromptStructurer {
         try JSONDecoder().decode(StructuredPrompt.self, from: Data(json.utf8))
     }
 }
+
+// MARK: - Faithful vs. Enhanced
+
+/// Two versions of a prompt from one model call: `faithful` uses only what the
+/// speaker said; `enhanced` may add structure that makes a vague request actionable.
+public struct PromptVariants: Codable, Equatable, Sendable {
+    public var faithful: StructuredPrompt
+    public var enhanced: StructuredPrompt
+    /// True only when the enhanced version adds meaningful value.
+    public var enhancementHelps: Bool
+    /// A few words on what Enhanced adds, e.g. "Adds build steps and an output format".
+    public var enhancementSummary: String
+
+    enum CodingKeys: String, CodingKey {
+        case faithful, enhanced
+        case enhancementHelps = "enhancement_helps"
+        case enhancementSummary = "enhancement_summary"
+    }
+
+    public init(faithful: StructuredPrompt, enhanced: StructuredPrompt,
+                enhancementHelps: Bool, enhancementSummary: String) {
+        self.faithful = faithful
+        self.enhanced = enhanced
+        self.enhancementHelps = enhancementHelps
+        self.enhancementSummary = enhancementSummary
+    }
+
+    /// What to offer the user after grounding and checks.
+    public struct Offer: Equatable, Sendable {
+        public var faithfulXML: String
+        /// Nil when there's nothing worth choosing between.
+        public var enhancedXML: String?
+        public var summary: String
+    }
+
+    /// Grounds both versions in the transcript and decides whether Enhanced is worth offering.
+    /// Returns nil when even the faithful version is unusable.
+    public func offer(for transcript: String) -> Offer? {
+        let faithfulPrompt = faithful.groundedIn(transcript: transcript)
+        guard faithfulPrompt.problem() == nil else { return nil }
+        let faithfulXML = faithfulPrompt.renderXML()
+
+        // Enhanced may suggest a role, but not paste-in material the speaker never mentioned.
+        var enhancedPrompt = enhanced
+        enhancedPrompt.materials = enhanced.groundedIn(transcript: transcript).materials
+        let enhancedXML = enhancedPrompt.renderXML()
+
+        let worthOffering = enhancementHelps
+            && enhancedPrompt.problem() == nil
+            && enhancedXML != faithfulXML
+        let summary = enhancementSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Offer(faithfulXML: faithfulXML,
+                     enhancedXML: worthOffering ? enhancedXML : nil,
+                     summary: summary.isEmpty ? "More structure for a vague request" : summary)
+    }
+}
+
+extension PromptStructurer {
+    public static func variantsInstructions(preferredSpellings: [String]) -> String {
+        instructions(preferredSpellings: preferredSpellings) + """
+
+
+        Return two versions of the prompt:
+        - faithful: follows every rule above exactly, using only what the speaker said.
+        - enhanced: the same request improved for an AI model. Keep everything the speaker said and never \
+        contradict it. You may add what a vague request is missing so the model can act on it well: steps for \
+        approaching the task, a sensible output_format, a fitting role, and constraints implied by what was said. \
+        Phrase additions as instructions, not as facts about the speaker.
+        - enhancement_helps: true only when the request is vague or underspecified and enhanced adds meaningful \
+        value. When the speaker already gave a clear, detailed request, set it to false and make enhanced the \
+        same as faithful.
+        - enhancement_summary: at most eight words on what enhanced adds, such as "Adds build steps and an output format".
+        """
+    }
+
+    /// JSON schema for `PromptVariants`.
+    public static func variantsJSONSchema() -> [String: Any] {
+        let prompt = jsonSchema()
+        let properties: [String: Any] = [
+            "faithful": prompt,
+            "enhanced": prompt,
+            "enhancement_helps": ["type": "boolean"],
+            "enhancement_summary": ["type": "string"],
+        ]
+        return [
+            "type": "object",
+            "additionalProperties": false,
+            "required": Array(properties.keys).sorted(),
+            "properties": properties,
+        ]
+    }
+
+    public static func decodeVariants(_ json: String) throws -> PromptVariants {
+        try JSONDecoder().decode(PromptVariants.self, from: Data(json.utf8))
+    }
+}

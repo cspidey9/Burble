@@ -59,16 +59,31 @@ final class AppController {
         var notice: String?
         /// A longer explanation shown in the menu.
         var detail: String?
+        /// How long speech-to-text took (including a retry).
+        var transcribeSeconds: Double?
+        /// How long the AI step (cleanup or prompt writing) took, excluding time spent choosing.
+        var aiSeconds: Double?
+        /// "Faithful" or "Enhanced" when prompt mode offered a choice.
+        var pick: String?
 
         var summary: String {
             let secs = String(format: "%.1f s", audioSeconds)
             switch outcome {
-            case .pasted: return (mode == .prompt ? "Prompt pasted" : "Pasted") + " · \(secs) of audio"
+            case .pasted:
+                let what = mode == .prompt ? "Prompt pasted" + (pick.map { " (\($0))" } ?? "") : "Pasted"
+                return what + " · \(secs) of audio"
             case .silence: return "No speech heard · \(secs) of audio"
             case .noWords: return "No words recognized · \(secs) of audio"
             case .cancelled: return "Cancelled · \(secs) of audio"
             case let .failed(message): return "Failed: \(message)"
             }
+        }
+
+        /// e.g. "Speech-to-text 0.8 s · AI 1.9 s"
+        var timing: String? {
+            let parts = [transcribeSeconds.map { String(format: "Speech-to-text %.1f s", $0) },
+                         aiSeconds.map { String(format: "AI %.1f s", $0) }].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
     }
     private(set) var lastAttempt: DictationAttempt?
@@ -93,6 +108,13 @@ final class AppController {
     /// knows its result is no longer wanted.
     @ObservationIgnored private var pipelineGeneration = 0
 
+    // Faithful vs. Enhanced choice (prompt mode with Claude).
+    static let choiceSeconds = 5
+    @ObservationIgnored private var pendingPick: CheckedContinuation<PromptPick, Never>?
+    @ObservationIgnored private var choiceOffer: PromptVariants.Offer?
+    @ObservationIgnored private var choiceSecondsLeft = 0
+    @ObservationIgnored private var choiceTimer: Timer?
+
     private init() {}
 
     // MARK: - Lifecycle
@@ -108,6 +130,8 @@ final class AppController {
         promptHotkeyMonitor.onAction = { [weak self] action in self?.handle(action, mode: .prompt) }
         configurePromptHotkey()
         hud.model.onCancel = { [weak self] in self?.cancelDictation() }
+        hud.model.onPick = { [weak self] pick in self?.resolvePick(pick) }
+        hud.model.onExpand = { [weak self] in self?.expandChoice() }
         recorder.onLevel = { [weak self] level in
             MainActor.assumeIsolated { self?.hud.model.level = level }
         }
@@ -308,6 +332,7 @@ final class AppController {
             abortRecording()
         case .transcribing, .cleaning:
             pipelineGeneration += 1
+            resolvePick(.cancelled)
             statusModel.phase = .idle
             hud.hide()
             resetGestures()
@@ -413,6 +438,7 @@ final class AppController {
                 TranscriptFilter.clean(TranscriptFilter.removePromptEcho(raw, prompt: prompt))
             }
             do {
+                let transcribeStart = Date()
                 var raw = try await engine.transcribe(samples, prompt: prompt)
                 guard isCurrent else { return }
                 NSLog("Burble: transcript (glossary: \(prompt != nil)): \(raw)")
@@ -423,18 +449,48 @@ final class AppController {
                     attempt.retriedWithoutGlossary = true
                     NSLog("Burble: transcript (retry, no glossary): \(raw)")
                 }
+                attempt.transcribeSeconds = Date().timeIntervalSince(transcribeStart)
                 attempt.heard = raw
                 var text = VocabularyProcessor.process(cleaned(raw), vocabulary: vocabulary)
                 guard !text.isEmpty else { return }
 
                 if mode == .prompt {
-                    if let provider {
+                    if let claude = provider as? ClaudeCleanup {
+                        // Claude: Faithful and Enhanced in one call; offer a choice when Enhanced helps.
                         self.statusModel.phase = .cleaning
+                        let aiStart = Date()
+                        let offer = await self.promptOffer(text, with: claude, vocabulary: vocabulary)
+                        attempt.aiSeconds = Date().timeIntervalSince(aiStart)
+                        guard isCurrent else { return }
+                        if let offer {
+                            if let enhanced = offer.enhancedXML {
+                                switch await self.choosePrompt(offer) {
+                                case .faithful:
+                                    text = offer.faithfulXML
+                                    attempt.pick = "Faithful"
+                                case .enhanced:
+                                    text = enhanced
+                                    attempt.pick = "Enhanced"
+                                case .cancelled:
+                                    attempt.outcome = .cancelled
+                                    return
+                                }
+                                guard isCurrent else { return }
+                            } else {
+                                text = offer.faithfulXML
+                            }
+                        } else {
+                            attempt.notice = "Prompt failed, pasted words"
+                        }
+                    } else if let provider {
+                        self.statusModel.phase = .cleaning
+                        let aiStart = Date()
                         if let prompt = await self.structurePrompt(text, with: provider, vocabulary: vocabulary) {
                             text = prompt
                         } else {
                             attempt.notice = "Prompt failed, pasted words"
                         }
+                        attempt.aiSeconds = Date().timeIntervalSince(aiStart)
                         guard isCurrent else { return }
                     } else {
                         attempt.notice = "Prompt mode needs AI setup"
@@ -443,7 +499,9 @@ final class AppController {
                 } else {
                     if let provider {
                         self.statusModel.phase = .cleaning
+                        let aiStart = Date()
                         text = await self.clean(text, with: provider, vocabulary: vocabulary)
+                        attempt.aiSeconds = Date().timeIntervalSince(aiStart)
                         guard isCurrent else { return }
                     }
                     if self.preferences.addTrailingSpace { text += " " }
@@ -521,6 +579,88 @@ final class AppController {
             promptNotice = "Prompt mode has no AI to use. " + localMissing + " " + claudeMissing
             return nil
         }
+    }
+
+    /// Asks Claude for Faithful and Enhanced versions. Returns nil on failure,
+    /// so the caller can paste the plain words instead.
+    private func promptOffer(_ text: String, with claude: ClaudeCleanup, vocabulary: Vocabulary) async -> PromptVariants.Offer? {
+        let spellings = vocabulary.preferredSpellings
+        do {
+            let variants = try await withTimeout(seconds: 25) {
+                try await claude.promptVariants(from: text, preferredSpellings: spellings)
+            }
+            guard let offer = variants.offer(for: text) else {
+                promptNotice = "Claude's prompt didn't match what you said, so your words were pasted as is."
+                return nil
+            }
+            return offer
+        } catch {
+            promptNotice = "Prompt mode failed: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    // MARK: - Faithful vs. Enhanced choice
+
+    /// Shows the choice in the HUD and waits. Faithful is used when the countdown ends.
+    private func choosePrompt(_ offer: PromptVariants.Offer) async -> PromptPick {
+        await withCheckedContinuation { (continuation: CheckedContinuation<PromptPick, Never>) in
+            MainActor.assumeIsolated {
+                self.pendingPick = continuation
+                self.choiceOffer = offer
+                self.choiceSecondsLeft = Self.choiceSeconds
+                self.hud.show(mode: .choice(summary: offer.summary, secondsLeft: Self.choiceSeconds,
+                                            totalSeconds: Self.choiceSeconds))
+                self.hotkeyMonitor.keyInterceptor = { [weak self] code, modifiers in
+                    self?.handleChoiceKey(code, modifiers) ?? false
+                }
+                self.choiceTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                    Task { @MainActor in self?.tickChoice() }
+                }
+            }
+        }
+    }
+
+    private func tickChoice() {
+        guard pendingPick != nil, let offer = choiceOffer else { return }
+        choiceSecondsLeft -= 1
+        if choiceSecondsLeft <= 0 {
+            resolvePick(.faithful)
+        } else {
+            hud.show(mode: .choice(summary: offer.summary, secondsLeft: choiceSecondsLeft,
+                                   totalSeconds: Self.choiceSeconds))
+        }
+    }
+
+    /// Opens the side-by-side comparison and stops the countdown.
+    private func expandChoice() {
+        guard pendingPick != nil, let offer = choiceOffer, let enhanced = offer.enhancedXML else { return }
+        choiceTimer?.invalidate()
+        choiceTimer = nil
+        hud.show(mode: .compare(faithful: offer.faithfulXML, enhanced: enhanced, summary: offer.summary))
+    }
+
+    /// ⌥1 Faithful, ⌥2 Enhanced, ⌥Space compare. Returns true to swallow the key.
+    private func handleChoiceKey(_ code: UInt16, _ modifiers: KeyModifiers) -> Bool {
+        guard pendingPick != nil, modifiers == [.option] else { return false }
+        switch code {
+        case 18: resolvePick(.faithful)      // 1
+        case 19: resolvePick(.enhanced)      // 2
+        case 49: expandChoice()              // Space
+        default: return false
+        }
+        return true
+    }
+
+    private func resolvePick(_ pick: PromptPick) {
+        guard let continuation = pendingPick else { return }
+        pendingPick = nil
+        choiceOffer = nil
+        choiceTimer?.invalidate()
+        choiceTimer = nil
+        hotkeyMonitor.keyInterceptor = nil
+        if pick == .cancelled { hud.hide() } else { hud.show(mode: .processing) }
+        continuation.resume(returning: pick)
     }
 
     /// Rewrites the transcript as a structured prompt. Returns nil on failure,

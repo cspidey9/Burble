@@ -110,6 +110,15 @@ struct ClaudeCleanup: CleanupProvider {
         return try PromptStructurer.decode(json)
     }
 
+    /// Faithful and Enhanced versions in one call (structured outputs).
+    func promptVariants(from transcript: String, preferredSpellings: [String]) async throws -> PromptVariants {
+        let json = try await send(system: PromptStructurer.variantsInstructions(preferredSpellings: preferredSpellings),
+                                  user: PromptStructurer.userMessage(for: transcript),
+                                  effort: "medium",
+                                  jsonSchema: PromptStructurer.variantsJSONSchema())
+        return try PromptStructurer.decodeVariants(json)
+    }
+
     func complete(system: String, user: String, effort: String) async throws -> String {
         try await send(system: system, user: user, effort: effort, jsonSchema: nil)
     }
