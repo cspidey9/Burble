@@ -57,14 +57,28 @@ final class VocabularyTests: XCTestCase {
     func testPromptBuilder() {
         XCTAssertNil(PromptBuilder.whisperPrompt(for: Vocabulary()))
         let vocab = Vocabulary(terms: ["Kubernetes", "Siobhan"])
-        XCTAssertEqual(PromptBuilder.whisperPrompt(for: vocab), "Glossary: Kubernetes, Siobhan.")
+        XCTAssertEqual(PromptBuilder.whisperPrompt(for: vocab), "Kubernetes, Siobhan.")
+    }
+
+    func testPromptEchoIsRemoved() {
+        XCTAssertEqual(TranscriptFilter.removePromptEcho("Glossary: Description goes here.", prompt: nil),
+                       "Description goes here.")
+        XCTAssertEqual(TranscriptFilter.removePromptEcho("Spaidal, Burble. Send the notes", prompt: "Spaidal, Burble."),
+                       "Send the notes")
+        XCTAssertEqual(TranscriptFilter.removePromptEcho("spaidal, burble send the notes", prompt: "Spaidal, Burble."),
+                       "send the notes")
+        XCTAssertEqual(TranscriptFilter.removePromptEcho("Ask Spaidal about Burble.", prompt: "Spaidal, Burble."),
+                       "Ask Spaidal about Burble.")
+        XCTAssertEqual(TranscriptFilter.removePromptEcho("Spaidal, Burble.", prompt: "Spaidal, Burble."), "")
+        // One-word prompt: the speaker may simply have started with that word.
+        XCTAssertEqual(TranscriptFilter.removePromptEcho("Spaidal is here.", prompt: "Spaidal."), "Spaidal is here.")
     }
 
     func testPromptBuilderRespectsLengthLimit() {
         let terms = (0..<200).map { "Term\($0)" }
         let prompt = PromptBuilder.whisperPrompt(for: Vocabulary(terms: terms), maxCharacters: 60)!
         XCTAssertLessThanOrEqual(prompt.count, 60)
-        XCTAssertTrue(prompt.hasPrefix("Glossary: Term0, Term1"))
+        XCTAssertTrue(prompt.hasPrefix("Term0, Term1"))
         XCTAssertTrue(prompt.hasSuffix("."))
     }
 }

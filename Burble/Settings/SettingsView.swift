@@ -22,7 +22,10 @@ struct SettingsView: View {
 private struct GeneralSettings: View {
     @Environment(AppController.self) private var controller
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
-    @State private var modelDraft = ""
+    /// A preset model name, or "custom".
+    @State private var modelChoice = ""
+    @State private var customModel = ""
+    @State private var confirmRemove = false
 
     var body: some View {
         @Bindable var prefs = controller.preferences
@@ -80,21 +83,41 @@ private struct GeneralSettings: View {
                     }
                 }
             }
-            Section("Speech model") {
-                TextField("WhisperKit model", text: $modelDraft)
-                    .onAppear { modelDraft = prefs.whisperModel }
-                HStack {
-                    Button("Use default") { modelDraft = Preferences.defaultWhisperModel }
-                    Spacer()
-                    Button("Load model") {
-                        prefs.whisperModel = modelDraft.trimmingCharacters(in: .whitespaces)
-                        controller.loadModel()
-                    }
-                    .disabled(modelDraft.trimmingCharacters(in: .whitespaces).isEmpty || isModelLoading)
+            Section {
+                Picker("Model", selection: $modelChoice) {
+                    ForEach(SpeechModelPreset.all) { Text($0.title).tag($0.id) }
+                    Text("Custom…").tag("custom")
                 }
-                modelStatus
-                Text("Downloaded from Hugging Face on first use, then runs fully offline.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let preset = SpeechModelPreset.all.first(where: { $0.id == modelChoice }) {
+                    Text(preset.detail).font(.caption).foregroundStyle(.secondary)
+                }
+                if modelChoice == "custom" {
+                    TextField("Model name", text: $customModel,
+                              prompt: Text("e.g. openai_whisper-medium.en"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                    Text("Any model name from Argmax's WhisperKit collection on Hugging Face.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(alignment: .center) {
+                    modelStatus
+                    Spacer()
+                    modelAction
+                }
+            } header: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Speech model")
+                    Text("Burble turns your voice into text right on this Mac. The model downloads once, then works offline, so nothing you say leaves your computer.")
+                        .font(.caption)
+                        .fontWeight(.regular)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .onAppear(perform: syncModelChoice)
+            .confirmationDialog("Remove the speech model?", isPresented: $confirmRemove) {
+                Button("Remove", role: .destructive) { controller.removeModel() }
+            } message: {
+                Text("Dictation won't work until you download a model again. \(freedSpaceText)")
             }
         }
         .formStyle(.grouped)
@@ -102,9 +125,50 @@ private struct GeneralSettings: View {
         .onChange(of: prefs.customCombo) { _, _ in controller.applyPreferences() }
     }
 
-    private var isModelLoading: Bool {
-        if case .loading = controller.modelState { return true }
-        return false
+    /// The model the picker currently points at.
+    private var selectedModel: String {
+        modelChoice == "custom" ? customModel.trimmingCharacters(in: .whitespaces) : modelChoice
+    }
+
+    private func syncModelChoice() {
+        let current = controller.preferences.whisperModel
+        if SpeechModelPreset.all.contains(where: { $0.id == current }) {
+            modelChoice = current
+        } else {
+            modelChoice = "custom"
+            customModel = current
+        }
+    }
+
+    private func useSelectedModel() {
+        controller.preferences.whisperModel = selectedModel
+        controller.loadModel()
+    }
+
+    private var freedSpaceText: String {
+        guard case let .ready(_, _, bytes?) = controller.modelState else { return "" }
+        return "This frees \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))."
+    }
+
+    @ViewBuilder private var modelAction: some View {
+        let state = controller.modelState
+        let isSelected = state.modelName == selectedModel
+        if selectedModel.isEmpty {
+            EmptyView()
+        } else {
+            switch state {
+            case .loading:
+                EmptyView()
+            case .ready where isSelected:
+                Button("Remove…", role: .destructive) { confirmRemove = true }
+            case .notInstalled where isSelected:
+                Button("Download", action: useSelectedModel).buttonStyle(.borderedProminent)
+            case .failed where isSelected:
+                Button("Try Again", action: useSelectedModel).buttonStyle(.borderedProminent)
+            default:
+                Button("Download & Use", action: useSelectedModel).buttonStyle(.borderedProminent)
+            }
+        }
     }
 
     @ViewBuilder private var modelStatus: some View {
@@ -113,27 +177,36 @@ private struct GeneralSettings: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 VStack(alignment: .leading) {
-                    Text("Loading \(name)…")
+                    Text("Getting \(SpeechModelPreset.title(for: name)) ready…")
                     Text("The first download can take a few minutes.").font(.caption).foregroundStyle(.secondary)
                 }
             }
-        case let .ready(name, loadedAt):
+        case let .ready(name, loadedAt, bytes):
             Label {
                 VStack(alignment: .leading) {
-                    Text("Ready")
-                    Text("\(name) · loaded at \(loadedAt.formatted(date: .omitted, time: .shortened))")
+                    Text(name == selectedModel ? "Ready" : "In use: \(SpeechModelPreset.title(for: name))")
+                    Text([bytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) + " on disk" },
+                          "loaded at \(loadedAt.formatted(date: .omitted, time: .shortened))"]
+                            .compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             }
+        case .notInstalled:
+            Label {
+                VStack(alignment: .leading) {
+                    Text("No speech model downloaded")
+                    Text("Download one to start dictating.").font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: "arrow.down.circle").foregroundStyle(.secondary)
+            }
         case let .failed(name, message):
             Label {
                 VStack(alignment: .leading) {
-                    Text("Couldn't load \(name)")
-                    Text(message).font(.caption).foregroundStyle(.secondary)
-                    Text("Check the model name, or click “Use default” then “Load model”.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Couldn't load \(SpeechModelPreset.title(for: name))")
+                    Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                 }
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)

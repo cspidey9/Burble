@@ -51,6 +51,28 @@ public enum TranscriptFilter {
         "you", "bye.", "[blank_audio]", "[silence]", "(silence)",
     ]
 
+    /// Removes the prompt if Whisper echoed it at the start of the transcript,
+    /// plus the "Glossary:" label older builds used.
+    public static func removePromptEcho(_ text: String, prompt: String?) -> String {
+        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if result.lowercased().hasPrefix("glossary:") {
+            result = String(result.dropFirst("glossary:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // A one-word prompt can't be told apart from the speaker saying that word,
+        // so only multi-word prompts (which read as a list) are treated as echoes.
+        if let prompt, prompt.contains(",") {
+            let p = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bare = p.hasSuffix(".") ? String(p.dropLast()) : p
+            for candidate in [p, bare] where !candidate.isEmpty {
+                if result.range(of: candidate, options: [.caseInsensitive, .anchored]) != nil {
+                    result = String(result.dropFirst(candidate.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    break
+                }
+            }
+        }
+        return result
+    }
+
     public static func clean(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return hallucinations.contains(trimmed.lowercased()) ? "" : trimmed

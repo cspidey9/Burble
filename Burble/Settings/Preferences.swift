@@ -50,6 +50,30 @@ enum HotkeyTrigger: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+/// The speech models offered in Settings. Any other WhisperKit model can be typed in as "Custom".
+struct SpeechModelPreset: Identifiable, Hashable {
+    let id: String      // WhisperKit model name
+    let title: String
+    let detail: String
+
+    static let all: [SpeechModelPreset] = [
+        SpeechModelPreset(id: "openai_whisper-large-v3-v20240930_turbo_632MB",
+                          title: "Most accurate (recommended)",
+                          detail: "Best with names, jargon and accents. About 630 MB."),
+        SpeechModelPreset(id: "openai_whisper-small.en",
+                          title: "Balanced",
+                          detail: "Loads faster, slightly less accurate. English only. About 480 MB."),
+        SpeechModelPreset(id: "openai_whisper-base.en",
+                          title: "Fastest",
+                          detail: "Smallest and quickest, but makes more mistakes. English only. About 150 MB."),
+    ]
+
+    /// A friendly name for a model, falling back to its raw name.
+    static func title(for model: String) -> String {
+        all.first { $0.id == model }?.title ?? model
+    }
+}
+
 /// User settings, persisted in UserDefaults. (The Claude API key lives in the Keychain.)
 @Observable
 final class Preferences {
@@ -63,6 +87,7 @@ final class Preferences {
         static let whisperModel = "whisperModel"
         static let playSounds = "playSounds"
         static let showInDock = "showInDock"
+        static let autoLoadModel = "autoLoadModel"
         static let startSound = "startSound"
         static let stopSound = "stopSound"
         static let soundVolume = "soundVolume"
@@ -85,6 +110,8 @@ final class Preferences {
     var playSounds: Bool { didSet { defaults.set(playSounds, forKey: Key.playSounds) } }
     /// Also show a Dock icon (Burble always lives in the menu bar).
     var showInDock: Bool { didSet { defaults.set(showInDock, forKey: Key.showInDock) } }
+    /// False after the user removes the model, so it isn't silently re-downloaded at launch.
+    var autoLoadModel: Bool { didSet { defaults.set(autoLoadModel, forKey: Key.autoLoadModel) } }
     var startSound: DictationSound { didSet { defaults.set(startSound.rawValue, forKey: Key.startSound) } }
     var stopSound: DictationSound { didSet { defaults.set(stopSound.rawValue, forKey: Key.stopSound) } }
     /// 0…1, applied to both cues.
@@ -99,6 +126,7 @@ final class Preferences {
         defaults.register(defaults: [
             Key.isEnabled: true,
             Key.playSounds: true,
+            Key.autoLoadModel: true,
             Key.soundVolume: DictationSound.defaultVolume,
             Key.addTrailingSpace: true,
         ])
@@ -111,6 +139,7 @@ final class Preferences {
         whisperModel = defaults.string(forKey: Key.whisperModel) ?? Self.defaultWhisperModel
         playSounds = defaults.bool(forKey: Key.playSounds)
         showInDock = defaults.bool(forKey: Key.showInDock)
+        autoLoadModel = defaults.bool(forKey: Key.autoLoadModel)
         startSound = defaults.string(forKey: Key.startSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStart
         stopSound = defaults.string(forKey: Key.stopSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStop
         soundVolume = DictationSound.clampedVolume(defaults.double(forKey: Key.soundVolume))

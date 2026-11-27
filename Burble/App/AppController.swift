@@ -23,8 +23,15 @@ final class AppController {
 
     enum ModelState: Equatable {
         case loading(String)
-        case ready(String, loadedAt: Date)
+        case ready(String, loadedAt: Date, bytesOnDisk: Int64?)
+        case notInstalled(String)
         case failed(String, message: String)
+
+        var modelName: String {
+            switch self {
+            case let .loading(name), let .ready(name, _, _), let .notInstalled(name), let .failed(name, _): return name
+            }
+        }
     }
     /// Speech model status, shown in Settings › General.
     private(set) var modelState: ModelState = .loading(Preferences.defaultWhisperModel)
@@ -102,7 +109,11 @@ final class AppController {
             refreshPermissions()
         }
         startHotkeyWhenPermitted()
-        loadModel()
+        if preferences.autoLoadModel {
+            loadModel()
+        } else {
+            markNoModel(preferences.whisperModel)
+        }
     }
 
     /// Re-applies settings that services hold a copy of. Called from Settings.
@@ -120,6 +131,7 @@ final class AppController {
 
     func loadModel() {
         let name = preferences.whisperModel
+        preferences.autoLoadModel = true
         statusModel.modelReady = false
         statusModel.lastError = nil
         modelState = .loading(name)
@@ -130,13 +142,35 @@ final class AppController {
                 try await engine.load()
                 guard self.engine === engine else { return } // superseded by a newer load
                 statusModel.modelReady = true
-                modelState = .ready(name, loadedAt: Date())
+                modelState = .ready(name, loadedAt: Date(), bytesOnDisk: ModelStorage.sizeOnDisk(of: name))
             } catch {
                 guard self.engine === engine else { return }
                 statusModel.lastError = "Speech model failed to load: \(error.localizedDescription)"
                 modelState = .failed(name, message: error.localizedDescription)
             }
         }
+    }
+
+    /// Unloads the speech model and deletes its download. Dictation is off until a model is downloaded again.
+    func removeModel() {
+        let name = modelState.modelName
+        if let engine { Task { await engine.unload() } }
+        engine = nil
+        abortRecording()
+        do {
+            try ModelStorage.remove(name)
+        } catch {
+            modelState = .failed(name, message: "Couldn't delete the model files: \(error.localizedDescription)")
+            return
+        }
+        preferences.autoLoadModel = false
+        markNoModel(name)
+    }
+
+    private func markNoModel(_ name: String) {
+        statusModel.modelReady = false
+        statusModel.lastError = "No speech model. Download one in Settings › General."
+        modelState = .notInstalled(name)
     }
 
     func refreshPermissions() {
@@ -315,19 +349,22 @@ final class AppController {
                     }
                 }
             }
+            func cleaned(_ raw: String) -> String {
+                TranscriptFilter.clean(TranscriptFilter.removePromptEcho(raw, prompt: prompt))
+            }
             do {
                 var raw = try await engine.transcribe(samples, prompt: prompt)
                 guard isCurrent else { return }
                 NSLog("Burble: transcript (glossary: \(prompt != nil)): \(raw)")
                 // The glossary prompt occasionally makes Whisper return nothing; retry without it.
-                if TranscriptFilter.clean(raw).isEmpty, prompt != nil {
+                if cleaned(raw).isEmpty, prompt != nil {
                     raw = try await engine.transcribe(samples, prompt: nil)
                     guard isCurrent else { return }
                     attempt.retriedWithoutGlossary = true
                     NSLog("Burble: transcript (retry, no glossary): \(raw)")
                 }
                 attempt.heard = raw
-                var text = VocabularyProcessor.process(TranscriptFilter.clean(raw), vocabulary: vocabulary)
+                var text = VocabularyProcessor.process(cleaned(raw), vocabulary: vocabulary)
                 guard !text.isEmpty else { return }
 
                 if let provider {

@@ -86,16 +86,15 @@ public enum PromptBuilder {
 
     public static func whisperPrompt(for vocabulary: Vocabulary,
                                      maxCharacters: Int = defaultMaxCharacters) -> String? {
-        let terms = vocabulary.preferredSpellings
-        guard !terms.isEmpty else { return nil }
-        let prefix = "Glossary: "
-        var prompt = prefix
-        for term in terms {
-            let piece = prompt == prefix ? term : ", " + term
+        // Just the words, no label: Whisper sometimes repeats its prompt back, and a
+        // label like "Glossary:" would then show up in the user's text.
+        var prompt = ""
+        for term in vocabulary.preferredSpellings {
+            let piece = prompt.isEmpty ? term : ", " + term
             if prompt.count + piece.count + 1 > maxCharacters { break }
             prompt += piece
         }
-        guard prompt != prefix else { return nil }
+        guard !prompt.isEmpty else { return nil }
         return prompt + "."
     }
 }

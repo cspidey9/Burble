@@ -21,6 +21,11 @@ actor WhisperKitEngine {
         pipe = try await WhisperKit(config)
     }
 
+    /// Releases the model from memory.
+    func unload() {
+        pipe = nil
+    }
+
     /// - Parameters:
     ///   - samples: 16 kHz mono Float32 audio.
     ///   - prompt: optional glossary text that biases recognition toward the user's words.
