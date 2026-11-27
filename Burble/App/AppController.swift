@@ -57,6 +57,8 @@ final class AppController {
         var mode: DictationMode = .dictation
         /// A short message to flash on the HUD after pasting (e.g. prompt mode fell back to raw text).
         var notice: String?
+        /// A longer explanation shown in the menu.
+        var detail: String?
 
         var summary: String {
             let secs = String(format: "%.1f s", audioSeconds)
@@ -437,6 +439,7 @@ final class AppController {
                     } else {
                         attempt.notice = "Prompt mode needs AI setup"
                     }
+                    attempt.detail = self.promptNotice
                 } else {
                     if let provider {
                         self.statusModel.phase = .cleaning
@@ -498,22 +501,25 @@ final class AppController {
         }
     }
 
+    /// The chosen prompt writer, or the other one if the chosen one isn't set up.
     private func makePromptProvider() -> CleanupProvider? {
+        let claudeKey = KeychainStore.anthropicAPIKey.flatMap { $0.isEmpty ? nil : $0 }
+        let claude = claudeKey.map { ClaudeCleanup(apiKey: $0, model: preferences.claudeModel) }
+        let local: AppleFoundationCleanup? = AppleFoundationCleanup.isAvailable ? AppleFoundationCleanup() : nil
+        let claudeMissing = "No Anthropic API key is saved (Settings › AI Cleanup › Claude)."
+        let localMissing = AppleFoundationCleanup.unavailableReason ?? "Apple's on-device model is unavailable."
+
         switch preferences.promptEngine {
         case .off, .claude:
-            guard let key = KeychainStore.anthropicAPIKey, !key.isEmpty else {
-                promptNotice = "Add your Anthropic API key in AI Cleanup to use Claude for prompt mode."
-                return nil
-            }
-            promptNotice = nil
-            return ClaudeCleanup(apiKey: key, model: preferences.claudeModel)
+            if let claude { promptNotice = nil; return claude }
+            if let local { promptNotice = claudeMissing + " Used the on-device model instead."; return local }
+            promptNotice = "Prompt mode has no AI to use. " + claudeMissing + " " + localMissing
+            return nil
         case .local:
-            guard AppleFoundationCleanup.isAvailable else {
-                promptNotice = AppleFoundationCleanup.unavailableReason
-                return nil
-            }
-            promptNotice = nil
-            return AppleFoundationCleanup()
+            if let local { promptNotice = nil; return local }
+            if let claude { promptNotice = localMissing + " Used Claude instead."; return claude }
+            promptNotice = "Prompt mode has no AI to use. " + localMissing + " " + claudeMissing
+            return nil
         }
     }
 

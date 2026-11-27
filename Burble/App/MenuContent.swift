@@ -43,6 +43,12 @@ struct MenuContent: View {
             if let heard = attempt.heard {
                 Text("Heard: “\(heard.isEmpty ? "(nothing)" : String(heard.prefix(60)))”")
             }
+            if let notice = attempt.notice {
+                Text("⚠︎ \(notice)")
+            }
+            if let detail = attempt.detail {
+                Text(detail).lineLimit(3)
+            }
             if attempt.retriedWithoutGlossary {
                 Text("Retried without your dictionary words")
             }
