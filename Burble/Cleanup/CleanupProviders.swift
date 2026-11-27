@@ -2,9 +2,24 @@ import Foundation
 import FoundationModels
 import BurbleCore
 
-/// Rewrites a raw transcript into clean text.
+/// A language model that rewrites text: used for cleanup and for prompt mode.
 protocol CleanupProvider: Sendable {
-    func clean(_ text: String, preferredSpellings: [String]) async throws -> String
+    /// - Parameter effort: "low" for light edits, "medium" for heavier rewrites (Claude only).
+    func complete(system: String, user: String, effort: String) async throws -> String
+}
+
+extension CleanupProvider {
+    func clean(_ text: String, preferredSpellings: [String]) async throws -> String {
+        try await complete(system: CleanupPrompt.instructions(preferredSpellings: preferredSpellings),
+                           user: CleanupPrompt.userMessage(for: text),
+                           effort: "low")
+    }
+
+    func structurePrompt(_ text: String, preferredSpellings: [String]) async throws -> String {
+        try await complete(system: PromptStructurer.instructions(preferredSpellings: preferredSpellings),
+                           user: PromptStructurer.userMessage(for: text),
+                           effort: "medium")
+    }
 }
 
 /// Apple's on-device model (macOS 26, requires Apple Intelligence to be turned on).
@@ -27,11 +42,9 @@ struct AppleFoundationCleanup: CleanupProvider {
         }
     }
 
-    func clean(_ text: String, preferredSpellings: [String]) async throws -> String {
-        let session = LanguageModelSession(
-            instructions: CleanupPrompt.instructions(preferredSpellings: preferredSpellings)
-        )
-        let response = try await session.respond(to: CleanupPrompt.userMessage(for: text))
+    func complete(system: String, user: String, effort: String) async throws -> String {
+        let session = LanguageModelSession(instructions: system)
+        let response = try await session.respond(to: user)
         return response.content
     }
 }
@@ -50,17 +63,18 @@ struct ClaudeCleanup: CleanupProvider {
         }
     }
 
-    func clean(_ text: String, preferredSpellings: [String]) async throws -> String {
+    func complete(system: String, user: String, effort: String) async throws -> String {
         var request = URLRequest(url: ClaudeMessages.endpoint)
         request.httpMethod = "POST"
-        request.timeoutInterval = 15
+        request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue(ClaudeMessages.apiVersion, forHTTPHeaderField: "anthropic-version")
         request.httpBody = try ClaudeMessages.requestBody(
             model: model,
-            system: CleanupPrompt.instructions(preferredSpellings: preferredSpellings),
-            userText: CleanupPrompt.userMessage(for: text)
+            system: system,
+            userText: user,
+            effort: effort
         )
 
         let (data, response) = try await URLSession.shared.data(for: request)

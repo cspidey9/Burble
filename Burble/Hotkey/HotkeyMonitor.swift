@@ -24,6 +24,10 @@ final class HotkeyMonitor {
     var isPaused = false {
         didSet { if isPaused { resetGesture() } }
     }
+    /// Turned off when this binding isn't in use (e.g. prompt mode disabled).
+    var isEnabled = true {
+        didSet { if !isEnabled { resetGesture() } }
+    }
     var onAction: ((HotkeyAction) -> Void)?
 
     private var gesture = HotkeyGesture()
@@ -72,7 +76,7 @@ final class HotkeyMonitor {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return false
         }
-        guard !isPaused else { return false }
+        guard isEnabled, !isPaused else { return false }
         if trigger == .custom {
             return handleCustom(type: type, event: event)
         }

@@ -102,14 +102,15 @@ public enum ClaudeMessages {
         }
     }
 
-    public static func requestBody(model: String, system: String, userText: String) throws -> Data {
+    public static func requestBody(model: String, system: String, userText: String,
+                                   effort: String = "low") throws -> Data {
         var body: [String: Any] = [
             "model": model,
             "max_tokens": 4096,
             "system": system,
             "messages": [["role": "user", "content": userText]],
             // Low effort keeps latency down: this is a light rewrite, not reasoning.
-            "output_config": ["effort": "low"],
+            "output_config": ["effort": effort],
         ]
         // Haiku accepts thinking off at this effort; Sonnet 5.5 and Opus 5.5 reject
         // "disabled", so for those we leave thinking adaptive and rely on low effort.

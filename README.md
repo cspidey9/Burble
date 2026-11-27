@@ -12,6 +12,7 @@ Inspired by Handy and Wispr Flow.
 - **Word memory**: a dictionary of names and jargon (used to steer Whisper and to fix capitalization), plus "when I say X, write Y" replacement rules.
 - **Teams call detection**: dictation pauses automatically while Microsoft Teams has the microphone open, and resumes when the call ends. The menu offers "Use anyway during this call". More apps (Zoom, Meet…) can be added in Settings › Meetings.
 - **Dock icon (optional)**: Burble lives in the menu bar; turn on Settings › General › Show in Dock to keep it in the Dock too.
+- **Prompt mode**: hold a second key (Right Command by default) and describe what you want an AI to do. Burble rewrites it as a structured prompt with XML sections (`<context>`, `<task>`, `<instructions>`, `<output_format>`…) following Anthropic's prompting best practices, then pastes it. Written by Claude or Apple's on-device model.
 - **Sounds**: pick the start and stop sounds (or none), set their volume, or turn them off in Settings › General.
 - **Optional AI cleanup**: Off, on-device (Apple Intelligence), or Claude API. Removes "um"s, fixes punctuation, and applies self-corrections. If cleanup fails or is slow, the raw text is pasted instead.
 

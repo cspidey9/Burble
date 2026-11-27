@@ -48,10 +48,32 @@ private struct GeneralSettings: View {
                 }
                 Text("Hold to talk, release to paste. Double-tap to lock recording on, then tap once to stop.")
                     .font(.caption).foregroundStyle(.secondary)
-                if prefs.hotkeyTrigger == .fn {
+                if prefs.hotkeyTrigger == .fn || prefs.promptHotkeyTrigger == .fn {
                     Text("Set System Settings › Keyboard › “Press 🌐 key to” to “Do Nothing” so the emoji picker doesn't open.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            Section {
+                Toggle("Prompt mode", isOn: $prefs.promptModeEnabled)
+                if prefs.promptModeEnabled {
+                    Picker("Prompt key", selection: $prefs.promptHotkeyTrigger) {
+                        ForEach(HotkeyTrigger.allCases) { Text($0.label).tag($0) }
+                    }
+                    if prefs.promptHotkeyTrigger == .custom {
+                        ShortcutRecorder(combo: $prefs.promptCustomCombo) { recording in
+                            controller.setHotkeyPaused(recording)
+                        }
+                    }
+                    if controller.promptKeyConflicts {
+                        Label("The prompt key is the same as the dictation key. Pick a different one.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            } header: {
+                Text("Prompt mode")
+            } footer: {
+                Text("Hold the prompt key and describe what you want an AI to do. Burble turns your rambling into a clear prompt with XML sections (context, task, instructions, output format) and pastes it. Choose which AI writes it in AI Cleanup.")
             }
             Section("Output") {
                 Toggle(isOn: $prefs.showInDock) {
@@ -123,6 +145,9 @@ private struct GeneralSettings: View {
         .formStyle(.grouped)
         .onChange(of: prefs.hotkeyTrigger) { _, _ in controller.applyPreferences() }
         .onChange(of: prefs.customCombo) { _, _ in controller.applyPreferences() }
+        .onChange(of: prefs.promptModeEnabled) { _, _ in controller.applyPreferences() }
+        .onChange(of: prefs.promptHotkeyTrigger) { _, _ in controller.applyPreferences() }
+        .onChange(of: prefs.promptCustomCombo) { _, _ in controller.applyPreferences() }
     }
 
     /// The model the picker currently points at.
@@ -348,7 +373,7 @@ private struct CleanupSettings: View {
                 }
             }
 
-            if prefs.cleanupMode == .claude {
+            if prefs.cleanupMode == .claude || prefs.promptEngine == .claude {
                 Section("Claude") {
                     Picker("Model", selection: $prefs.claudeModel) {
                         ForEach(ClaudeMessages.availableModels, id: \.self) { Text($0).tag($0) }
@@ -377,6 +402,53 @@ private struct CleanupSettings: View {
                 Section {
                     Label(notice, systemImage: "info.circle").foregroundStyle(.secondary)
                 }
+            }
+
+            Section {
+                Picker("Written by", selection: $prefs.promptEngine) {
+                    Text("Claude (best structure)").tag(CleanupMode.claude)
+                    Text("On-device (Apple Intelligence)").tag(CleanupMode.local)
+                }
+                .pickerStyle(.radioGroup)
+                if prefs.promptEngine == .claude, !hasSavedKey {
+                    Label("Add your Anthropic API key in the Claude section above to use Claude.",
+                          systemImage: "key").font(.caption).foregroundStyle(.orange)
+                }
+                if prefs.promptEngine == .local, let reason = AppleFoundationCleanup.unavailableReason {
+                    Label(reason, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+                DisclosureGroup("Example") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("You say:").font(.caption).foregroundStyle(.secondary)
+                        Text("“so um I need a cover letter for a product designer job at a fintech, keep it under 300 words, I don't want it to sound cheesy, oh and mention my eight years at agencies”")
+                            .font(.caption)
+                        Text("Burble pastes:").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+                        Text("""
+                        <context>
+                        I'm applying for a product designer role at a fintech company. I have eight years of agency experience.
+                        </context>
+                        <task>
+                        Write a cover letter for this role.
+                        </task>
+                        <instructions>
+                        1. Mention my eight years of agency experience.
+                        </instructions>
+                        <output_format>
+                        Under 300 words, in a sincere, plain-spoken tone rather than a cheesy one.
+                        </output_format>
+                        """)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    }
+                    .padding(.top, 4)
+                }
+                if let notice = controller.promptNotice {
+                    Label(notice, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Prompt mode")
+            } footer: {
+                Text("Follows Anthropic's prompting best practices: clear instructions, reasons kept with each rule, one XML tag per kind of content, and nothing added that you didn't say. Uses the Claude model chosen above.")
             }
         }
         .formStyle(.grouped)

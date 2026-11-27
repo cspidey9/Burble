@@ -20,6 +20,8 @@ final class AppController {
     private(set) var hotkeyActive = false
     /// Non-fatal note about the last cleanup attempt (e.g. "no API key"), shown in Settings.
     private(set) var cleanupNotice: String?
+    /// Non-fatal note about the last prompt-mode attempt, shown in Settings.
+    private(set) var promptNotice: String?
 
     enum ModelState: Equatable {
         case loading(String)
@@ -52,11 +54,14 @@ final class AppController {
         var heard: String?
         var retriedWithoutGlossary = false
         var outcome: Outcome
+        var mode: DictationMode = .dictation
+        /// A short message to flash on the HUD after pasting (e.g. prompt mode fell back to raw text).
+        var notice: String?
 
         var summary: String {
             let secs = String(format: "%.1f s", audioSeconds)
             switch outcome {
-            case .pasted: return "Pasted · \(secs) of audio"
+            case .pasted: return (mode == .prompt ? "Prompt pasted" : "Pasted") + " · \(secs) of audio"
             case .silence: return "No speech heard · \(secs) of audio"
             case .noWords: return "No words recognized · \(secs) of audio"
             case .cancelled: return "Cancelled · \(secs) of audio"
@@ -72,6 +77,10 @@ final class AppController {
     var status: DictationStatus { statusModel.status }
 
     @ObservationIgnored private let hotkeyMonitor = HotkeyMonitor()
+    /// The second hotkey, for prompt mode.
+    @ObservationIgnored private let promptHotkeyMonitor = HotkeyMonitor()
+    /// Which hotkey started the current dictation.
+    @ObservationIgnored private var currentMode: DictationMode = .dictation
     @ObservationIgnored private let recorder = AudioRecorder()
     @ObservationIgnored private let meetingDetector = MeetingDetector()
     @ObservationIgnored private let hud = RecordingHUD()
@@ -93,7 +102,9 @@ final class AppController {
         statusModel.isEnabled = preferences.isEnabled
         hotkeyMonitor.trigger = preferences.hotkeyTrigger
         hotkeyMonitor.customCombo = preferences.customCombo
-        hotkeyMonitor.onAction = { [weak self] action in self?.handle(action) }
+        hotkeyMonitor.onAction = { [weak self] action in self?.handle(action, mode: .dictation) }
+        promptHotkeyMonitor.onAction = { [weak self] action in self?.handle(action, mode: .prompt) }
+        configurePromptHotkey()
         hud.model.onCancel = { [weak self] in self?.cancelDictation() }
         recorder.onLevel = { [weak self] level in
             MainActor.assumeIsolated { self?.hud.model.level = level }
@@ -116,8 +127,26 @@ final class AppController {
         }
     }
 
+    /// True when the prompt key is the same as the dictation key, so it can't work.
+    var promptKeyConflicts: Bool {
+        guard preferences.promptHotkeyTrigger == preferences.hotkeyTrigger else { return false }
+        guard preferences.hotkeyTrigger == .custom else { return true }
+        return preferences.promptCustomCombo != nil && preferences.promptCustomCombo == preferences.customCombo
+    }
+
+    private func configurePromptHotkey() {
+        if promptHotkeyMonitor.trigger != preferences.promptHotkeyTrigger {
+            promptHotkeyMonitor.trigger = preferences.promptHotkeyTrigger
+        }
+        if promptHotkeyMonitor.customCombo != preferences.promptCustomCombo {
+            promptHotkeyMonitor.customCombo = preferences.promptCustomCombo
+        }
+        promptHotkeyMonitor.isEnabled = preferences.promptModeEnabled && !promptKeyConflicts
+    }
+
     /// Re-applies settings that services hold a copy of. Called from Settings.
     func applyPreferences() {
+        configurePromptHotkey()
         if hotkeyMonitor.trigger != preferences.hotkeyTrigger {
             hotkeyMonitor.trigger = preferences.hotkeyTrigger
         }
@@ -180,6 +209,7 @@ final class AppController {
 
     private func startHotkeyWhenPermitted() {
         if hotkeyMonitor.start() {
+            _ = promptHotkeyMonitor.start()
             hotkeyActive = true
             return
         }
@@ -191,6 +221,7 @@ final class AppController {
                 guard let self else { return }
                 self.refreshPermissions()
                 if self.hotkeyMonitor.start() {
+                    _ = self.promptHotkeyMonitor.start()
                     self.hotkeyActive = true
                     self.permissionTimer?.invalidate()
                     self.permissionTimer = nil
@@ -201,8 +232,18 @@ final class AppController {
 
     /// How the dictation key is described in the menu ("Right Option (⌥)", "⌃⌥Space").
     var hotkeyDisplayName: String {
-        guard preferences.hotkeyTrigger == .custom else { return preferences.hotkeyTrigger.label }
-        guard let combo = preferences.customCombo, combo.validation == .valid else { return "your shortcut (not set)" }
+        Self.displayName(trigger: preferences.hotkeyTrigger, combo: preferences.customCombo)
+    }
+
+    /// Nil when prompt mode is off or its key can't be used.
+    var promptHotkeyDisplayName: String? {
+        guard preferences.promptModeEnabled, !promptKeyConflicts else { return nil }
+        return Self.displayName(trigger: preferences.promptHotkeyTrigger, combo: preferences.promptCustomCombo)
+    }
+
+    private static func displayName(trigger: HotkeyTrigger, combo: KeyCombo?) -> String {
+        guard trigger == .custom else { return trigger.label }
+        guard let combo, combo.validation == .valid else { return "your shortcut (not set)" }
         return combo.displayString
     }
 
@@ -223,6 +264,7 @@ final class AppController {
     func setHotkeyPaused(_ paused: Bool) {
         if paused { abortRecording() }
         hotkeyMonitor.isPaused = paused
+        promptHotkeyMonitor.isPaused = paused
     }
 
     // MARK: - Menu actions
@@ -266,23 +308,31 @@ final class AppController {
             pipelineGeneration += 1
             statusModel.phase = .idle
             hud.hide()
-            hotkeyMonitor.resetGesture()
+            resetGestures()
         }
     }
 
     // MARK: - Pipeline
 
-    private func handle(_ action: HotkeyAction) {
+    private func handle(_ action: HotkeyAction, mode: DictationMode) {
+        if case .startRecording = action {
+            beginRecording(mode: mode)
+            return
+        }
+        // Only the hotkey that started this dictation may lock, stop or cancel it.
+        guard mode == currentMode else { return }
         switch action {
-        case .startRecording: beginRecording()
+        case .startRecording: break
         case .lockedOn: if statusModel.phase == .recording { hud.model.mode = .locked }
         case .cancelRecording: abortRecording()
         case .stopAndTranscribe: finishRecording()
         }
     }
 
-    private func beginRecording() {
+    private func beginRecording(mode: DictationMode) {
         guard statusModel.canStartDictation else { return }
+        currentMode = mode
+        hud.model.isPromptMode = mode == .prompt
         do {
             try recorder.start()
         } catch {
@@ -295,8 +345,13 @@ final class AppController {
         hud.show(mode: .recording)
     }
 
-    private func abortRecording() {
+    private func resetGestures() {
         hotkeyMonitor.resetGesture()
+        promptHotkeyMonitor.resetGesture()
+    }
+
+    private func abortRecording() {
+        resetGestures()
         guard statusModel.phase == .recording else { return }
         _ = recorder.stop()
         statusModel.phase = .idle
@@ -329,13 +384,14 @@ final class AppController {
 
         let vocabulary = vocabularyStore.vocabulary
         let prompt = PromptBuilder.whisperPrompt(for: vocabulary)
-        let provider = makeCleanupProvider()
+        let mode = currentMode
+        let provider = mode == .prompt ? makePromptProvider() : makeCleanupProvider()
         let generation = pipelineGeneration
 
         Task {
             // A cancelled run must not touch state: a new dictation may already be under way.
             var isCurrent: Bool { self.pipelineGeneration == generation }
-            var attempt = DictationAttempt(date: Date(), audioSeconds: seconds, outcome: .noWords)
+            var attempt = DictationAttempt(date: Date(), audioSeconds: seconds, outcome: .noWords, mode: mode)
             defer {
                 if isCurrent {
                     self.statusModel.phase = .idle
@@ -344,6 +400,8 @@ final class AppController {
                         self.hud.flash("No words recognized")
                     } else if case .failed = attempt.outcome {
                         self.hud.flash("Transcription failed")
+                    } else if let notice = attempt.notice {
+                        self.hud.flash(notice)
                     } else {
                         self.hud.hide()
                     }
@@ -367,12 +425,26 @@ final class AppController {
                 var text = VocabularyProcessor.process(cleaned(raw), vocabulary: vocabulary)
                 guard !text.isEmpty else { return }
 
-                if let provider {
-                    self.statusModel.phase = .cleaning
-                    text = await self.clean(text, with: provider, vocabulary: vocabulary)
-                    guard isCurrent else { return }
+                if mode == .prompt {
+                    if let provider {
+                        self.statusModel.phase = .cleaning
+                        if let prompt = await self.structurePrompt(text, with: provider, vocabulary: vocabulary) {
+                            text = prompt
+                        } else {
+                            attempt.notice = "Prompt failed, pasted words"
+                        }
+                        guard isCurrent else { return }
+                    } else {
+                        attempt.notice = "Prompt mode needs AI setup"
+                    }
+                } else {
+                    if let provider {
+                        self.statusModel.phase = .cleaning
+                        text = await self.clean(text, with: provider, vocabulary: vocabulary)
+                        guard isCurrent else { return }
+                    }
+                    if self.preferences.addTrailingSpace { text += " " }
                 }
-                if self.preferences.addTrailingSpace { text += " " }
 
                 self.lastTranscript = text
                 self.statusModel.lastError = nil
@@ -423,6 +495,40 @@ final class AppController {
             }
             cleanupNotice = nil
             return ClaudeCleanup(apiKey: key, model: preferences.claudeModel)
+        }
+    }
+
+    private func makePromptProvider() -> CleanupProvider? {
+        switch preferences.promptEngine {
+        case .off, .claude:
+            guard let key = KeychainStore.anthropicAPIKey, !key.isEmpty else {
+                promptNotice = "Add your Anthropic API key in AI Cleanup to use Claude for prompt mode."
+                return nil
+            }
+            promptNotice = nil
+            return ClaudeCleanup(apiKey: key, model: preferences.claudeModel)
+        case .local:
+            guard AppleFoundationCleanup.isAvailable else {
+                promptNotice = AppleFoundationCleanup.unavailableReason
+                return nil
+            }
+            promptNotice = nil
+            return AppleFoundationCleanup()
+        }
+    }
+
+    /// Rewrites the transcript as a structured prompt. Returns nil on failure,
+    /// so the caller can paste the plain words instead.
+    private func structurePrompt(_ text: String, with provider: CleanupProvider, vocabulary: Vocabulary) async -> String? {
+        let spellings = vocabulary.preferredSpellings
+        do {
+            let output = try await withTimeout(seconds: 25) {
+                try await provider.structurePrompt(text, preferredSpellings: spellings)
+            }
+            return PromptStructurer.sanitize(output: output, transcript: text)
+        } catch {
+            promptNotice = "Prompt mode failed: \(error.localizedDescription)"
+            return nil
         }
     }
 

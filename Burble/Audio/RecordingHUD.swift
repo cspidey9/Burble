@@ -12,6 +12,8 @@ final class HUDModel {
     }
     var mode: Mode = .recording
     var level: Float = 0
+    /// Prompt mode gets its own icon and wording.
+    var isPromptMode = false
     /// Called when the ✕ button is clicked.
     @ObservationIgnored var onCancel: (() -> Void)?
 }
@@ -99,12 +101,12 @@ private struct HUDView: View {
         HStack(spacing: 10) {
             switch model.mode {
             case .recording, .locked:
-                Image(systemName: model.mode == .locked ? "lock.fill" : "mic.fill")
-                    .foregroundStyle(.red)
+                Image(systemName: model.mode == .locked ? "lock.fill" : (model.isPromptMode ? "sparkles" : "mic.fill"))
+                    .foregroundStyle(model.isPromptMode ? Color.purple : Color.red)
                 LevelMeter(level: model.level)
             case .processing:
                 ProgressView().controlSize(.small)
-                Text("Transcribing").font(.callout)
+                Text(model.isPromptMode ? "Writing prompt" : "Transcribing").font(.callout)
             case let .message(text, symbol):
                 Image(systemName: symbol).foregroundStyle(.orange)
                 Text(text).font(.callout).lineLimit(1).minimumScaleFactor(0.8)

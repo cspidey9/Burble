@@ -14,6 +14,9 @@ struct MenuContent: View {
             Button("⚠︎ Grant permissions to use the hotkey…") { showSettings() }
         } else {
             Text("Hold \(controller.hotkeyDisplayName) to dictate · double-tap to lock")
+            if let promptKey = controller.promptHotkeyDisplayName {
+                Text("Hold \(promptKey) to write a prompt")
+            }
         }
 
         Divider()

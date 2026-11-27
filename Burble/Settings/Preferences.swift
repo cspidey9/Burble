@@ -88,6 +88,10 @@ final class Preferences {
         static let playSounds = "playSounds"
         static let showInDock = "showInDock"
         static let autoLoadModel = "autoLoadModel"
+        static let promptModeEnabled = "promptModeEnabled"
+        static let promptHotkeyTrigger = "promptHotkeyTrigger"
+        static let promptCustomCombo = "promptCustomCombo"
+        static let promptEngine = "promptEngine"
         static let startSound = "startSound"
         static let stopSound = "stopSound"
         static let soundVolume = "soundVolume"
@@ -112,6 +116,17 @@ final class Preferences {
     var showInDock: Bool { didSet { defaults.set(showInDock, forKey: Key.showInDock) } }
     /// False after the user removes the model, so it isn't silently re-downloaded at launch.
     var autoLoadModel: Bool { didSet { defaults.set(autoLoadModel, forKey: Key.autoLoadModel) } }
+
+    // Prompt mode: a second hotkey that turns speech into a structured prompt.
+    var promptModeEnabled: Bool { didSet { defaults.set(promptModeEnabled, forKey: Key.promptModeEnabled) } }
+    var promptHotkeyTrigger: HotkeyTrigger {
+        didSet { defaults.set(promptHotkeyTrigger.rawValue, forKey: Key.promptHotkeyTrigger) }
+    }
+    var promptCustomCombo: KeyCombo? {
+        didSet { defaults.set(promptCustomCombo.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.promptCustomCombo) }
+    }
+    /// Which model writes the prompt (`.off` is not offered for prompt mode).
+    var promptEngine: CleanupMode { didSet { defaults.set(promptEngine.rawValue, forKey: Key.promptEngine) } }
     var startSound: DictationSound { didSet { defaults.set(startSound.rawValue, forKey: Key.startSound) } }
     var stopSound: DictationSound { didSet { defaults.set(stopSound.rawValue, forKey: Key.stopSound) } }
     /// 0…1, applied to both cues.
@@ -127,6 +142,7 @@ final class Preferences {
             Key.isEnabled: true,
             Key.playSounds: true,
             Key.autoLoadModel: true,
+            Key.promptModeEnabled: true,
             Key.soundVolume: DictationSound.defaultVolume,
             Key.addTrailingSpace: true,
         ])
@@ -140,6 +156,14 @@ final class Preferences {
         playSounds = defaults.bool(forKey: Key.playSounds)
         showInDock = defaults.bool(forKey: Key.showInDock)
         autoLoadModel = defaults.bool(forKey: Key.autoLoadModel)
+        promptModeEnabled = defaults.bool(forKey: Key.promptModeEnabled)
+        // MacBook keyboards have no Right Control, so Right Command is the default second key.
+        promptHotkeyTrigger = defaults.string(forKey: Key.promptHotkeyTrigger)
+            .flatMap(HotkeyTrigger.init(rawValue:)) ?? .rightCommand
+        promptCustomCombo = defaults.data(forKey: Key.promptCustomCombo)
+            .flatMap { try? JSONDecoder().decode(KeyCombo.self, from: $0) }
+        let engine = defaults.string(forKey: Key.promptEngine).flatMap(CleanupMode.init(rawValue:)) ?? .claude
+        promptEngine = engine == .off ? .claude : engine
         startSound = defaults.string(forKey: Key.startSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStart
         stopSound = defaults.string(forKey: Key.stopSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStop
         soundVolume = DictationSound.clampedVolume(defaults.double(forKey: Key.soundVolume))
