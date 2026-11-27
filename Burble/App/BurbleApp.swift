@@ -3,6 +3,7 @@ import SwiftUI
 import BurbleCore
 
 /// Applies the Dock setting at launch and opens Settings when the Dock icon is clicked.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if AppController.shared.preferences.showInDock {
