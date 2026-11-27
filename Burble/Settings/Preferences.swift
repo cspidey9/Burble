@@ -62,6 +62,9 @@ final class Preferences {
         static let claudeModel = "claudeModel"
         static let whisperModel = "whisperModel"
         static let playSounds = "playSounds"
+        static let startSound = "startSound"
+        static let stopSound = "stopSound"
+        static let soundVolume = "soundVolume"
         static let addTrailingSpace = "addTrailingSpace"
         static let watchedApps = "watchedApps"
         static let customCombo = "customCombo"
@@ -79,6 +82,10 @@ final class Preferences {
     var claudeModel: String { didSet { defaults.set(claudeModel, forKey: Key.claudeModel) } }
     var whisperModel: String { didSet { defaults.set(whisperModel, forKey: Key.whisperModel) } }
     var playSounds: Bool { didSet { defaults.set(playSounds, forKey: Key.playSounds) } }
+    var startSound: DictationSound { didSet { defaults.set(startSound.rawValue, forKey: Key.startSound) } }
+    var stopSound: DictationSound { didSet { defaults.set(stopSound.rawValue, forKey: Key.stopSound) } }
+    /// 0…1, applied to both cues.
+    var soundVolume: Double { didSet { defaults.set(soundVolume, forKey: Key.soundVolume) } }
     var addTrailingSpace: Bool { didSet { defaults.set(addTrailingSpace, forKey: Key.addTrailingSpace) } }
     var watchedApps: [WatchedApp] {
         didSet { defaults.set(try? JSONEncoder().encode(watchedApps), forKey: Key.watchedApps) }
@@ -89,6 +96,7 @@ final class Preferences {
         defaults.register(defaults: [
             Key.isEnabled: true,
             Key.playSounds: true,
+            Key.soundVolume: DictationSound.defaultVolume,
             Key.addTrailingSpace: true,
         ])
         isEnabled = defaults.bool(forKey: Key.isEnabled)
@@ -99,6 +107,9 @@ final class Preferences {
         claudeModel = defaults.string(forKey: Key.claudeModel) ?? ClaudeMessages.defaultModel
         whisperModel = defaults.string(forKey: Key.whisperModel) ?? Self.defaultWhisperModel
         playSounds = defaults.bool(forKey: Key.playSounds)
+        startSound = defaults.string(forKey: Key.startSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStart
+        stopSound = defaults.string(forKey: Key.stopSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStop
+        soundVolume = DictationSound.clampedVolume(defaults.double(forKey: Key.soundVolume))
         addTrailingSpace = defaults.bool(forKey: Key.addTrailingSpace)
         watchedApps = defaults.data(forKey: Key.watchedApps)
             .flatMap { try? JSONDecoder().decode([WatchedApp].self, from: $0) }

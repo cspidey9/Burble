@@ -196,7 +196,7 @@ final class AppController {
         }
         statusModel.lastError = nil
         statusModel.phase = .recording
-        playSound("Tink")
+        playCue(preferences.startSound)
         hud.show(mode: .recording)
     }
 
@@ -211,7 +211,7 @@ final class AppController {
     private func finishRecording() {
         guard statusModel.phase == .recording else { return }
         let samples = recorder.stop()
-        playSound("Pop")
+        playCue(preferences.stopSound)
 
         guard let engine, !AudioAnalysis.isLikelySilence(samples) else {
             statusModel.phase = .idle
@@ -315,8 +315,8 @@ final class AppController {
         UNUserNotificationCenter.current().add(request)
     }
 
-    private func playSound(_ name: String) {
+    private func playCue(_ sound: DictationSound) {
         guard preferences.playSounds else { return }
-        NSSound(named: NSSound.Name(name))?.play()
+        SoundPlayer.play(sound, volume: preferences.soundVolume)
     }
 }

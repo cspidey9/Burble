@@ -52,9 +52,28 @@ private struct GeneralSettings: View {
             }
             Section("Output") {
                 Toggle("Add a space after each dictation", isOn: $prefs.addTrailingSpace)
-                Toggle("Play start/stop sounds", isOn: $prefs.playSounds)
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in setLaunchAtLogin(enabled) }
+            }
+            Section("Sounds") {
+                Toggle("Play start/stop sounds", isOn: $prefs.playSounds)
+                if prefs.playSounds {
+                    soundPicker("Start sound", selection: $prefs.startSound)
+                    soundPicker("Stop sound", selection: $prefs.stopSound)
+                    LabeledContent("Volume") {
+                        HStack {
+                            Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                            Slider(value: $prefs.soundVolume, in: 0...1, onEditingChanged: { editing in
+                                // Preview the new level when the slider is released.
+                                guard !editing else { return }
+                                let sample = prefs.startSound != .none ? prefs.startSound : prefs.stopSound
+                                SoundPlayer.play(sample, volume: prefs.soundVolume)
+                            })
+                            Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: 260)
+                    }
+                }
             }
             Section("Speech model") {
                 TextField("WhisperKit model", text: $modelDraft)
@@ -75,6 +94,26 @@ private struct GeneralSettings: View {
         .formStyle(.grouped)
         .onChange(of: prefs.hotkeyTrigger) { _, _ in controller.applyPreferences() }
         .onChange(of: prefs.customCombo) { _, _ in controller.applyPreferences() }
+    }
+
+    /// A sound menu that previews the sound when changed, plus a ▶︎ button to replay it.
+    private func soundPicker(_ title: String, selection: Binding<DictationSound>) -> some View {
+        HStack {
+            Picker(title, selection: selection) {
+                ForEach(DictationSound.allCases) { Text($0.label).tag($0) }
+            }
+            .onChange(of: selection.wrappedValue) { _, sound in
+                SoundPlayer.play(sound, volume: controller.preferences.soundVolume)
+            }
+            Button {
+                SoundPlayer.play(selection.wrappedValue, volume: controller.preferences.soundVolume)
+            } label: {
+                Image(systemName: "play.circle")
+            }
+            .buttonStyle(.borderless)
+            .disabled(selection.wrappedValue == .none)
+            .help("Preview")
+        }
     }
 
     private func setLaunchAtLogin(_ enabled: Bool) {
