@@ -610,8 +610,8 @@ final class AppController {
                 let wantsBuild: FigmaDecision?
                 if mode == .build {
                     wantsBuild = .run
-                } else if mode == .prompt, attempt.notice == nil, !self.buildKeyActive,
-                          self.shouldOfferFigma(frontApp: frontApp) {
+                } else if mode == .prompt, !self.buildKeyActive, self.shouldOfferFigma(frontApp: frontApp) {
+                    // Offered even if prompt writing fell back to plain words: they still work as a request.
                     wantsBuild = await self.askFigma(.figmaConfirm)
                 } else {
                     wantsBuild = nil
