@@ -54,6 +54,17 @@ final class CleanupTests: XCTestCase {
         XCTAssertEqual(messages.first?["content"] as? String, "hi")
     }
 
+    func testRequestBodyWithSchemaAddsStructuredOutputFormat() throws {
+        let data = try ClaudeMessages.requestBody(model: "claude-haiku-5-5", system: "s", userText: "u",
+                                                  effort: "medium", jsonSchema: PromptStructurer.jsonSchema())
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let config = try XCTUnwrap(json["output_config"] as? [String: Any])
+        XCTAssertEqual(config["effort"] as? String, "medium")
+        let format = try XCTUnwrap(config["format"] as? [String: Any])
+        XCTAssertEqual(format["type"] as? String, "json_schema")
+        XCTAssertNotNil(format["schema"] as? [String: Any])
+    }
+
     func testRequestBodyForOpusLeavesThinkingAdaptive() throws {
         let data = try ClaudeMessages.requestBody(model: "claude-opus-5-5", system: "s", userText: "u")
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])

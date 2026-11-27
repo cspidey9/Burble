@@ -528,10 +528,20 @@ final class AppController {
     private func structurePrompt(_ text: String, with provider: CleanupProvider, vocabulary: Vocabulary) async -> String? {
         let spellings = vocabulary.preferredSpellings
         do {
-            let output = try await withTimeout(seconds: 25) {
-                try await provider.structurePrompt(text, preferredSpellings: spellings)
+            let parts = try await withTimeout(seconds: 25) {
+                try await provider.structuredPrompt(from: text, preferredSpellings: spellings)
             }
-            return PromptStructurer.sanitize(output: output, transcript: text)
+            let grounded = parts.groundedIn(transcript: text)
+            switch grounded.problem() {
+            case .emptyTask:
+                promptNotice = "The AI didn't find a request in what you said, so your words were pasted as is."
+                return nil
+            case .leakedInstructions:
+                promptNotice = "The AI repeated Burble's own instructions instead of your request, so your words were pasted as is. Claude handles prompt mode more reliably than the on-device model."
+                return nil
+            case nil:
+                return grounded.renderXML()
+            }
         } catch {
             promptNotice = "Prompt mode failed: \(error.localizedDescription)"
             return nil

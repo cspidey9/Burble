@@ -102,8 +102,9 @@ public enum ClaudeMessages {
         }
     }
 
+    /// - Parameter jsonSchema: when set, Claude must reply with JSON matching it (structured outputs).
     public static func requestBody(model: String, system: String, userText: String,
-                                   effort: String = "low") throws -> Data {
+                                   effort: String = "low", jsonSchema: [String: Any]? = nil) throws -> Data {
         var body: [String: Any] = [
             "model": model,
             "max_tokens": 4096,
@@ -114,6 +115,9 @@ public enum ClaudeMessages {
         ]
         // Haiku accepts thinking off at this effort; Sonnet 5.5 and Opus 5.5 reject
         // "disabled", so for those we leave thinking adaptive and rely on low effort.
+        if let jsonSchema {
+            body["output_config"] = ["effort": effort, "format": ["type": "json_schema", "schema": jsonSchema]]
+        }
         if model.contains("haiku") {
             body["thinking"] = ["type": "disabled"]
         }

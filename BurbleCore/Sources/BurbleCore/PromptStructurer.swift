@@ -8,88 +8,210 @@ public enum DictationMode: String, Codable, Sendable {
     case prompt
 }
 
-/// Instructions for rewriting a spoken request into a well-structured prompt,
-/// following Anthropic's Claude prompting best practices:
-/// clear and direct instructions, context and motivation kept next to the
-/// instruction, one descriptive XML tag per kind of content, positive phrasing,
-/// explicit action verbs, reference material before the request, no preamble.
+/// The parts of a well-structured prompt, filled in by a model from the user's
+/// dictation. Burble renders the XML itself, so the model never has a template
+/// to copy and the tags are always well formed.
+public struct StructuredPrompt: Codable, Equatable, Sendable {
+    public struct Material: Codable, Equatable, Sendable {
+        /// Short tag-style name, e.g. "email".
+        public var name: String
+        /// What the user will paste there, e.g. "the customer's email".
+        public var description: String
+
+        public init(name: String, description: String) {
+            self.name = name
+            self.description = description
+        }
+    }
+
+    public var role: String
+    public var context: String
+    public var materials: [Material]
+    public var task: String
+    public var instructions: [String]
+    public var constraints: [String]
+    public var examples: [String]
+    public var outputFormat: String
+
+    enum CodingKeys: String, CodingKey {
+        case role, context, materials, task, instructions, constraints, examples
+        case outputFormat = "output_format"
+    }
+
+    public init(role: String = "", context: String = "", materials: [Material] = [], task: String,
+                instructions: [String] = [], constraints: [String] = [], examples: [String] = [],
+                outputFormat: String = "") {
+        self.role = role
+        self.context = context
+        self.materials = materials
+        self.task = task
+        self.instructions = instructions
+        self.constraints = constraints
+        self.examples = examples
+        self.outputFormat = outputFormat
+    }
+
+    // MARK: Rendering
+
+    /// The prompt as XML sections, in the order Anthropic's guide suggests:
+    /// role, background, reference material, then the request and its details.
+    public func renderXML() -> String {
+        var sections: [String] = []
+        func add(_ tag: String, _ body: String) {
+            let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            sections.append("<\(tag)>\n\(text)\n</\(tag)>")
+        }
+        func clean(_ items: [String]) -> [String] {
+            items.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+
+        add("role", role)
+        add("context", context)
+        for material in materials {
+            let tag = Self.tagName(material.name)
+            let what = material.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            add(tag, "[Paste \(what.isEmpty ? tag.replacingOccurrences(of: "_", with: " ") : what) here]")
+        }
+        add("task", task)
+
+        let steps = clean(instructions)
+        add("instructions", steps.count == 1 ? steps[0]
+            : steps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n"))
+        add("constraints", clean(constraints).map { "- \($0)" }.joined(separator: "\n"))
+
+        let exampleItems = clean(examples)
+        if !exampleItems.isEmpty {
+            let inner = exampleItems.map { "<example>\n\($0)\n</example>" }.joined(separator: "\n")
+            sections.append("<examples>\n\(inner)\n</examples>")
+        }
+        add("output_format", outputFormat)
+        return sections.joined(separator: "\n\n")
+    }
+
+    /// Lowercase letters, digits and underscores only; never empty.
+    static func tagName(_ raw: String) -> String {
+        let lowered = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        var name = ""
+        for scalar in lowered.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar), scalar.isASCII {
+                name.unicodeScalars.append(scalar)
+            } else if !name.hasSuffix("_") {
+                name += "_"
+            }
+        }
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        if name.isEmpty || name.first!.isNumber { name = "material" + (name.isEmpty ? "" : "_" + name) }
+        return name
+    }
+
+    // MARK: Checks
+
+    public enum Problem: Equatable, Sendable {
+        case emptyTask
+        /// The model copied Burble's own instructions instead of the user's request.
+        case leakedInstructions
+    }
+
+    /// Phrases that only appear in Burble's instructions to the model.
+    static let instructionFingerprints = [
+        "capable colleague", "rewrite the request", "keep every goal", "never answer, perform",
+        "fill the fields", "spelling references", "leave a field empty",
+    ]
+
+    public func problem() -> Problem? {
+        if task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .emptyTask }
+        let all = ([role, context, task, outputFormat] + instructions + constraints + examples
+                   + materials.flatMap { [$0.name, $0.description] }).joined(separator: " ").lowercased()
+        if Self.instructionFingerprints.contains(where: { all.contains($0) }) { return .leakedInstructions }
+        return nil
+    }
+
+    /// Drops parts small models tend to invent: a role the speaker never asked for,
+    /// and paste-in placeholders for material the speaker never mentioned.
+    public func groundedIn(transcript: String) -> StructuredPrompt {
+        var copy = self
+        let spoken = transcript.lowercased()
+        let roleCues = ["act as", "acting as", "you are a", "you're a", "pretend", "role", "persona", "as an expert"]
+        if !roleCues.contains(where: { spoken.contains($0) }) { copy.role = "" }
+        copy.materials = materials.filter { material in
+            let words = (material.name + " " + material.description).lowercased()
+                .split(whereSeparator: { !$0.isLetter }).map(String.init).filter { $0.count >= 4 }
+            return words.contains(where: { spoken.contains($0) })
+        }
+        return copy
+    }
+}
+
+/// Instructions and schema for turning a dictated request into a `StructuredPrompt`,
+/// following Anthropic's Claude prompting best practices: clear, direct instructions,
+/// the speaker's reasons kept with each instruction, positive phrasing, explicit action
+/// verbs, reference material before the request, and nothing added.
 public enum PromptStructurer {
     public static func instructions(preferredSpellings: [String]) -> String {
         var text = """
-        You turn a person's spoken request into a clear, well-structured prompt for an AI model such as Claude. \
-        They dictated it out loud, so it may ramble, repeat itself, change direction or contain filler words. \
-        Your output is pasted straight into a chat box, so return only the finished prompt.
+        You convert a dictated request into the parts of a clear, well-structured prompt for an AI model. \
+        The dictation is in the user message inside <dictation> tags. It was spoken aloud, so it may ramble, \
+        repeat itself, change direction or contain filler words.
 
-        Rewrite the request so that a capable colleague with no other context could follow it:
-        1. Keep every goal, detail, name, number and constraint the speaker gave, in their words where possible. \
-        Add nothing they didn't ask for: no invented facts, requirements, examples, technologies or deadlines.
-        2. Write instructions addressed to the model, in clear and direct language. When the speaker wants something \
-        done, use an explicit action verb ("Rewrite…", "Add…", "Fix…", "Draft…") rather than a question.
-        3. Where the speaker explained why they want something, keep that reason next to the instruction, because \
-        the model follows instructions better when it knows the motivation.
-        4. Phrase instructions as what to do. If the speaker said what to avoid and implied an alternative, state the \
-        alternative; otherwise keep the restriction as they said it.
-        5. Use a numbered list when the order of steps or the completeness of a list matters.
-        6. When the speaker corrects themselves, keep only their final version. Drop filler and repetition.
-        7. Never answer, perform or comment on the request yourself. Only rewrite it.
+        Fill each field only with what the speaker said:
+        - task: one or two sentences stating the main goal, starting with an action verb such as "Build", "Write" or "Fix".
+        - context: background the speaker gave, such as what the project is, who it is for and why it matters.
+        - instructions: each specific requirement or step as its own item, in the speaker's words where possible, \
+        phrased as what to do. When the speaker gave a reason, keep it in the same item, because the model works \
+        better when it knows why.
+        - constraints: limits such as deadlines, length, scope or things to avoid.
+        - output_format: what the answer should look like (format, length, tone), only if the speaker said so.
+        - examples: examples the speaker gave.
+        - role: only if the speaker explicitly asked the model to act as someone.
+        - materials: only things the speaker said they will paste or attach, such as an email, a file or some code. \
+        Give each a short name like "email" and a short description.
 
-        Structure the prompt with XML tags, including only the sections that have content, in this order:
-        <role> who the model should act as, only if the speaker asked for a role </role>
-        <context> background, situation, audience and why it matters </context>
-        Material the speaker refers to but couldn't dictate (an email, a document, code): give it its own \
-        descriptively named tag containing a placeholder, e.g. <email>[Paste the email here]</email>.
-        <task> one or two sentences stating the main goal </task>
-        <instructions> the steps or requirements </instructions>
-        <constraints> limits and rules, each with its reason when the speaker gave one </constraints>
-        <examples> each example the speaker gave, in its own <example> tag </examples>
-        <output_format> what the answer should look like: format, length, tone, structure </output_format>
-
-        Use consistent, descriptive tag names; a more specific name (such as <audience> or <tone>) is fine when it fits \
-        better. A short, simple request may need only a <task> section.
-
-        Respond directly with the prompt, starting with its first tag. Write no preamble, explanation, title or code fences.
+        Keep every detail, name and number the speaker gave. Add nothing they didn't say: no invented facts, people, \
+        roles, requirements or deadlines. When the speaker corrects themselves, keep only the final version. Leave a \
+        field empty rather than guessing; most requests need only task, context and instructions. Do not answer or \
+        carry out the request.
         """
         if !preferredSpellings.isEmpty {
-            text += "\n\nSpell these names and terms exactly like this: " + preferredSpellings.joined(separator: ", ") + "."
+            text += "\n\nSpelling references for names and terms that may appear in the dictation (not part of the request): "
+                + preferredSpellings.joined(separator: ", ") + "."
         }
         return text
     }
 
     public static func userMessage(for transcript: String) -> String {
-        "Here is the dictated request to rewrite as a structured prompt:\n<dictation>\n\(transcript)\n</dictation>"
+        "<dictation>\n\(transcript)\n</dictation>"
     }
 
-    /// Strips code fences and any lead-in before the first tag. Falls back to the
-    /// transcript if the model returned nothing usable.
-    public static func sanitize(output: String, transcript: String) -> String {
-        var text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// JSON schema for Claude's structured outputs (`output_config.format`).
+    public static func jsonSchema() -> [String: Any] {
+        let stringArray: [String: Any] = ["type": "array", "items": ["type": "string"]]
+        let material: [String: Any] = [
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "description"],
+            "properties": ["name": ["type": "string"], "description": ["type": "string"]],
+        ]
+        let properties: [String: Any] = [
+            "role": ["type": "string"],
+            "context": ["type": "string"],
+            "materials": ["type": "array", "items": material],
+            "task": ["type": "string"],
+            "instructions": stringArray,
+            "constraints": stringArray,
+            "examples": stringArray,
+            "output_format": ["type": "string"],
+        ]
+        return [
+            "type": "object",
+            "additionalProperties": false,
+            "required": Array(properties.keys).sorted(),
+            "properties": properties,
+        ]
+    }
 
-        // ```xml … ``` fences
-        if text.hasPrefix("```") {
-            if let firstNewline = text.firstIndex(of: "\n") {
-                text = String(text[text.index(after: firstNewline)...])
-            } else {
-                text = ""
-            }
-            if let fence = text.range(of: "```", options: .backwards) {
-                text = String(text[..<fence.lowerBound])
-            }
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        // A short lead-in such as "Here's the structured prompt:" before the first tag.
-        if let firstTag = text.firstIndex(of: "<"), firstTag != text.startIndex {
-            let lead = text[..<firstTag]
-            if lead.count <= 160, lead.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(":") {
-                text = String(text[firstTag...])
-            }
-        }
-
-        // The model echoed our wrapper.
-        for tag in ["<dictation>", "</dictation>"] {
-            text = text.replacingOccurrences(of: tag, with: "")
-        }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? transcript : text
+    /// Decodes Claude's JSON reply.
+    public static func decode(_ json: String) throws -> StructuredPrompt {
+        try JSONDecoder().decode(StructuredPrompt.self, from: Data(json.utf8))
     }
 }
