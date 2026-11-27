@@ -31,13 +31,30 @@ struct BurbleApp: App {
             MenuContent()
                 .environment(controller)
         } label: {
-            Image(systemName: controller.status.symbolName)
+            MenuBarIcon(status: controller.status)
                 .accessibilityLabel("Burble: \(controller.status.title)")
         }
 
         Settings {
             SettingsView()
                 .environment(controller)
+        }
+    }
+}
+
+/// The menu bar icon: the app icon's speech bubble and bars (a template image, so it
+/// adapts to light and dark menu bars). States that need a specific signal keep a symbol.
+struct MenuBarIcon: View {
+    let status: DictationStatus
+
+    var body: some View {
+        switch status {
+        case .idle:
+            Image("MenuBarIcon").renderingMode(.template)
+        case .recording:
+            Image("MenuBarIconActive").renderingMode(.template)
+        default:
+            Image(systemName: status.symbolName)
         }
     }
 }
