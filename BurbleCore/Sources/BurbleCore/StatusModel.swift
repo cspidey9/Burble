@@ -18,6 +18,8 @@ public enum DictationStatus: Equatable, Sendable {
     case cleaning
     case pausedForMeeting(appName: String)
     case error(String)
+    /// Idle for dictation, while a FigmaClaud build runs in the background.
+    case building(String)
 
     public var title: String {
         switch self {
@@ -29,6 +31,7 @@ public enum DictationStatus: Equatable, Sendable {
         case .cleaning: return "Polishing…"
         case let .pausedForMeeting(appName): return "Paused: \(appName) call"
         case let .error(message): return "Error: \(message)"
+        case let .building(step): return "FigmaClaud: \(step)…"
         }
     }
 
@@ -42,6 +45,7 @@ public enum DictationStatus: Equatable, Sendable {
         case .transcribing, .cleaning: return "ellipsis.circle"
         case .pausedForMeeting: return "phone.badge.waveform"
         case .error: return "exclamationmark.triangle"
+        case .building: return "hammer"
         }
     }
 }

@@ -7,6 +7,11 @@ enum PromptPick: Equatable {
     case faithful, enhanced, cancelled
 }
 
+/// The user's answer when a prompt is dictated in Figma.
+enum FigmaDecision: Equatable {
+    case run, paste, cancel
+}
+
 @MainActor
 @Observable
 final class HUDModel {
@@ -18,6 +23,8 @@ final class HUDModel {
         case choice(summary: String, secondsLeft: Int, totalSeconds: Int)
         /// Prompt mode: both versions side by side.
         case compare(faithful: String, enhanced: String, summary: String)
+        /// Prompt mode in Figma: build it with FigmaClaud, or paste the prompt?
+        case figmaConfirm
     }
     var mode: Mode = .recording
     var level: Float = 0
@@ -29,10 +36,13 @@ final class HUDModel {
     @ObservationIgnored var onPick: ((PromptPick) -> Void)?
     /// Called when "Compare" is clicked.
     @ObservationIgnored var onExpand: (() -> Void)?
+    /// Called when Run in Figma / Paste instead is clicked.
+    @ObservationIgnored var onFigmaDecision: ((FigmaDecision) -> Void)?
 
     static func size(for mode: Mode) -> NSSize {
         switch mode {
         case .choice: return NSSize(width: 500, height: 56)
+        case .figmaConfirm: return NSSize(width: 470, height: 56)
         case .compare: return NSSize(width: 840, height: 460)
         default: return NSSize(width: 210, height: 44)
         }
@@ -52,7 +62,10 @@ final class RecordingHUD {
     func show(mode: HUDModel.Mode) {
         hideWork?.cancel()
         hideWork = nil
-        if case .choice = mode {} else if case .compare = mode {} else { model.level = 0 }
+        switch mode {
+        case .recording, .locked, .processing, .message: model.level = 0
+        case .choice, .compare, .figmaConfirm: break
+        }
         model.mode = mode
         let panel = self.panel ?? makePanel()
         self.panel = panel
@@ -126,6 +139,8 @@ private struct HUDView: View {
                 CompareView(model: model, faithful: faithful, enhanced: enhanced, summary: summary)
             case let .choice(summary, secondsLeft, total):
                 ChoiceBar(model: model, summary: summary, secondsLeft: secondsLeft, totalSeconds: total)
+            case .figmaConfirm:
+                FigmaConfirmBar(model: model)
             default:
                 StatusPill(model: model)
             }
@@ -177,7 +192,7 @@ private struct StatusPill: View {
             case let .message(text, symbol):
                 Image(systemName: symbol).foregroundStyle(.orange)
                 Text(text).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
-            case .choice, .compare:
+            case .choice, .compare, .figmaConfirm:
                 EmptyView()
             }
             Spacer(minLength: 4)
@@ -218,6 +233,32 @@ private struct ChoiceBar: View {
             CountdownRing(secondsLeft: secondsLeft, totalSeconds: totalSeconds)
                 .help("Faithful is pasted in \(secondsLeft) s")
             CancelButton(model: model, help: "Cancel (nothing is pasted)")
+        }
+        .controlSize(.small)
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+    }
+}
+
+/// "Run this in Figma?" after a prompt is dictated with Figma in front.
+private struct FigmaConfirmBar: View {
+    let model: HUDModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hammer.fill").foregroundStyle(.purple)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Build this in Figma?").font(.callout.weight(.medium))
+                Text("FigmaClaud · Claude Code on your Max plan").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Button("Paste instead") { model.onFigmaDecision?(.paste) }
+                .help("Paste the prompt as text (⌥P)")
+            Button("Run in Figma") { model.onFigmaDecision?(.run) }
+                .buttonStyle(.borderedProminent)
+                .tint(.purple)
+                .help("Build it in the open Figma file (⌥Return)")
+            CancelButton(model: model, help: "Cancel (nothing is pasted or built)")
         }
         .controlSize(.small)
         .padding(.leading, 18)

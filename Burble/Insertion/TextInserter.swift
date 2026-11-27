@@ -28,7 +28,8 @@ enum TextInserter {
         }
     }
 
-    private static func snapshot(_ pasteboard: NSPasteboard) -> [NSPasteboardItem] {
+    /// Copies of everything on the pasteboard, for restoring later.
+    static func snapshot(_ pasteboard: NSPasteboard) -> [NSPasteboardItem] {
         (pasteboard.pasteboardItems ?? []).map { item in
             let copy = NSPasteboardItem()
             for type in item.types {

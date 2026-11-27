@@ -11,9 +11,10 @@ struct SettingsView: View {
             VocabularySettings().tabItem { Label("Vocabulary", systemImage: "character.book.closed") }
             CleanupSettings().tabItem { Label("AI Cleanup", systemImage: "sparkles") }
             MeetingSettings().tabItem { Label("Meetings", systemImage: "phone") }
+            FigmaClaudSettings().tabItem { Label("FigmaClaud", systemImage: "hammer") }
             PermissionSettings().tabItem { Label("Permissions", systemImage: "lock.shield") }
         }
-        .frame(width: 560, height: 440)
+        .frame(width: 600, height: 460)
     }
 }
 
@@ -585,6 +586,66 @@ private struct MeetingSettings: View {
             addMessage = "\(existing) is already in the list."
         }
         return false
+    }
+}
+
+// MARK: - FigmaClaud
+
+private struct FigmaClaudSettings: View {
+    @Environment(AppController.self) private var controller
+    @State private var detectedClaude: String?
+
+    var body: some View {
+        @Bindable var prefs = controller.preferences
+        Form {
+            Section {
+                Toggle("Offer to build prompts in Figma", isOn: $prefs.figmaClaudEnabled)
+            } footer: {
+                Text("With Figma in front, hold the prompt key and describe a design. Burble writes the prompt, asks “Build this in Figma?”, then has Claude Code build it in the open file with your Figma MCP connection. Builds run on your Claude plan (Max), not API billing: Burble removes any API key from Claude Code's environment.")
+            }
+
+            Section("Claude Code") {
+                LabeledContent("Status") {
+                    if let detectedClaude {
+                        Label("Found at \(detectedClaude)", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    } else {
+                        Label("Not found", systemImage: "xmark.circle").foregroundStyle(.red)
+                    }
+                }
+                TextField("Location", text: $prefs.claudePath, prompt: Text("Automatic (~/.local/bin/claude)"))
+                    .textFieldStyle(.roundedBorder)
+                Picker("Model", selection: $prefs.figmaModel) {
+                    Text("Sonnet (recommended)").tag("sonnet")
+                    Text("Opus (best, uses limits fastest)").tag("opus")
+                    Text("Haiku (fastest)").tag("haiku")
+                    Text("My Claude Code default").tag("")
+                }
+                TextField("Allowed tools", text: $prefs.figmaAllowedTools, prompt: Text("mcp__figma-remote"))
+                    .textFieldStyle(.roundedBorder)
+                Text("Which MCP servers a build may use, comma-separated, as mcp__ plus the name from `claude mcp list`. Add mcp__fluentui to let builds look up Fluent UI components. Shell commands and file edits are always blocked.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Builds") {
+                if let build = controller.figmaBuild {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("\(build.step) · step \(build.steps)")
+                        Spacer()
+                        Button("Stop", role: .destructive) { controller.stopFigmaBuild() }
+                    }
+                } else if let result = controller.lastFigmaResult {
+                    Text(result).font(.callout)
+                } else {
+                    Text("No builds yet.").foregroundStyle(.secondary)
+                }
+                Text("New designs go in a new frame named “FigmaClaud – …” beside your selection. Undo with File › Show Version History.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { detectedClaude = FigmaClaudRunner.findClaude(preferred: prefs.claudePath) }
+        .onChange(of: prefs.claudePath) { _, path in detectedClaude = FigmaClaudRunner.findClaude(preferred: path) }
     }
 }
 

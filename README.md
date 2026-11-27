@@ -13,6 +13,7 @@ Inspired by Handy and Wispr Flow.
 - **Teams call detection**: dictation pauses automatically while Microsoft Teams has the microphone open, and resumes when the call ends. The menu offers "Use anyway during this call". More apps (Zoom, Meet…) can be added in Settings › Meetings.
 - **Dock icon (optional)**: Burble lives in the menu bar; turn on Settings › General › Show in Dock to keep it in the Dock too.
 - **Prompt mode**: hold a second key (Right Command by default) and describe what you want an AI to do. Burble rewrites it as a structured prompt with XML sections (`<context>`, `<task>`, `<instructions>`, `<output_format>`…) following Anthropic's prompting best practices, then pastes it. Written by Claude or Apple's on-device model.
+- **FigmaClaud**: dictate a prompt with Figma in front and choose **Run in Figma**. Burble hands it to Claude Code (on your Claude plan, not API billing) with your Figma MCP connection, which builds it in a new frame in the open file. Progress shows in the menu bar.
 - **Sounds**: pick the start and stop sounds (or none), set their volume, or turn them off in Settings › General.
 - **Optional AI cleanup**: Off, on-device (Apple Intelligence), or Claude API. Removes "um"s, fixes punctuation, and applies self-corrections. If cleanup fails or is slow, the raw text is pasted instead.
 

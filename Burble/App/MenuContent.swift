@@ -37,6 +37,15 @@ struct MenuContent: View {
         Button("Paste last transcript") { controller.pasteLastTranscript() }
             .disabled(controller.lastTranscript == nil)
 
+        if let build = controller.figmaBuild {
+            Divider()
+            Text("FigmaClaud: \(build.step) · step \(build.steps)")
+            Button("Stop Figma build") { controller.stopFigmaBuild() }
+        } else if let result = controller.lastFigmaResult {
+            Divider()
+            Text("Last Figma build: \(result)").lineLimit(3)
+        }
+
         if let attempt = controller.lastAttempt {
             Divider()
             Text("Last dictation: \(attempt.summary)")

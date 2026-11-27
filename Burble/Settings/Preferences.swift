@@ -92,6 +92,10 @@ final class Preferences {
         static let promptHotkeyTrigger = "promptHotkeyTrigger"
         static let promptCustomCombo = "promptCustomCombo"
         static let promptEngine = "promptEngine"
+        static let figmaClaudEnabled = "figmaClaudEnabled"
+        static let claudePath = "claudePath"
+        static let figmaModel = "figmaModel"
+        static let figmaAllowedTools = "figmaAllowedTools"
         static let startSound = "startSound"
         static let stopSound = "stopSound"
         static let soundVolume = "soundVolume"
@@ -127,6 +131,15 @@ final class Preferences {
     }
     /// Which model writes the prompt (`.off` is not offered for prompt mode).
     var promptEngine: CleanupMode { didSet { defaults.set(promptEngine.rawValue, forKey: Key.promptEngine) } }
+
+    // FigmaClaud: prompt mode in Figma can hand the prompt to Claude Code to build in the open file.
+    var figmaClaudEnabled: Bool { didSet { defaults.set(figmaClaudEnabled, forKey: Key.figmaClaudEnabled) } }
+    /// Path to the `claude` command-line tool; empty means "find it automatically".
+    var claudePath: String { didSet { defaults.set(claudePath, forKey: Key.claudePath) } }
+    /// Claude Code model alias ("sonnet", "opus", "haiku") or "" for its default.
+    var figmaModel: String { didSet { defaults.set(figmaModel, forKey: Key.figmaModel) } }
+    /// Comma-separated Claude Code permission rules, e.g. "mcp__figma-remote".
+    var figmaAllowedTools: String { didSet { defaults.set(figmaAllowedTools, forKey: Key.figmaAllowedTools) } }
     var startSound: DictationSound { didSet { defaults.set(startSound.rawValue, forKey: Key.startSound) } }
     var stopSound: DictationSound { didSet { defaults.set(stopSound.rawValue, forKey: Key.stopSound) } }
     /// 0…1, applied to both cues.
@@ -143,6 +156,7 @@ final class Preferences {
             Key.playSounds: true,
             Key.autoLoadModel: true,
             Key.promptModeEnabled: true,
+            Key.figmaClaudEnabled: true,
             Key.soundVolume: DictationSound.defaultVolume,
             Key.addTrailingSpace: true,
         ])
@@ -164,6 +178,10 @@ final class Preferences {
             .flatMap { try? JSONDecoder().decode(KeyCombo.self, from: $0) }
         let engine = defaults.string(forKey: Key.promptEngine).flatMap(CleanupMode.init(rawValue:)) ?? .claude
         promptEngine = engine == .off ? .claude : engine
+        figmaClaudEnabled = defaults.bool(forKey: Key.figmaClaudEnabled)
+        claudePath = defaults.string(forKey: Key.claudePath) ?? ""
+        figmaModel = defaults.string(forKey: Key.figmaModel) ?? "sonnet"
+        figmaAllowedTools = defaults.string(forKey: Key.figmaAllowedTools) ?? "mcp__figma-remote"
         startSound = defaults.string(forKey: Key.startSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStart
         stopSound = defaults.string(forKey: Key.stopSound).flatMap(DictationSound.init(rawValue:)) ?? DictationSound.defaultStop
         soundVolume = DictationSound.clampedVolume(defaults.double(forKey: Key.soundVolume))

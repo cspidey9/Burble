@@ -48,6 +48,8 @@ final class AppController {
             case noWords
             case cancelled
             case failed(String)
+            /// Prompt mode in Figma: handed to FigmaClaud instead of pasted.
+            case sentToFigma
         }
         var date: Date
         var audioSeconds: Double
@@ -76,6 +78,7 @@ final class AppController {
             case .noWords: return "No words recognized · \(secs) of audio"
             case .cancelled: return "Cancelled · \(secs) of audio"
             case let .failed(message): return "Failed: \(message)"
+            case .sentToFigma: return "Sent to FigmaClaud · \(secs) of audio"
             }
         }
 
@@ -91,7 +94,27 @@ final class AppController {
     @ObservationIgnored private var lastSamples: [Float] = []
     private(set) var hasLastRecording = false
 
-    var status: DictationStatus { statusModel.status }
+    var status: DictationStatus {
+        let base = statusModel.status
+        if base == .idle, let build = figmaBuild { return .building(build.step) }
+        return base
+    }
+
+    // MARK: FigmaClaud state
+
+    struct FigmaBuildStatus: Equatable {
+        var step: String
+        var steps: Int
+        var startedAt: Date
+    }
+    /// The build running in the background, if any.
+    private(set) var figmaBuild: FigmaBuildStatus?
+    /// How the last build ended, shown in the menu.
+    private(set) var lastFigmaResult: String?
+    @ObservationIgnored private let figmaRunner = FigmaClaudRunner()
+    /// The app in front when the current dictation started.
+    @ObservationIgnored private var frontAppAtStart: String?
+    @ObservationIgnored private var pendingFigma: CheckedContinuation<FigmaDecision, Never>?
 
     @ObservationIgnored private let hotkeyMonitor = HotkeyMonitor()
     /// The second hotkey, for prompt mode.
@@ -132,6 +155,13 @@ final class AppController {
         hud.model.onCancel = { [weak self] in self?.cancelDictation() }
         hud.model.onPick = { [weak self] pick in self?.resolvePick(pick) }
         hud.model.onExpand = { [weak self] in self?.expandChoice() }
+        hud.model.onFigmaDecision = { [weak self] decision in self?.resolveFigma(decision) }
+        figmaRunner.onProgress = { [weak self] step, steps in
+            guard let self else { return }
+            let started = self.figmaBuild?.startedAt ?? Date()
+            self.figmaBuild = FigmaBuildStatus(step: step, steps: steps, startedAt: started)
+        }
+        figmaRunner.onFinish = { [weak self] success, message in self?.figmaBuildFinished(success: success, message: message) }
         recorder.onLevel = { [weak self] level in
             MainActor.assumeIsolated { self?.hud.model.level = level }
         }
@@ -333,6 +363,7 @@ final class AppController {
         case .transcribing, .cleaning:
             pipelineGeneration += 1
             resolvePick(.cancelled)
+            resolveFigma(.cancel)
             statusModel.phase = .idle
             hud.hide()
             resetGestures()
@@ -359,6 +390,7 @@ final class AppController {
     private func beginRecording(mode: DictationMode) {
         guard statusModel.canStartDictation else { return }
         currentMode = mode
+        frontAppAtStart = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         hud.model.isPromptMode = mode == .prompt
         do {
             try recorder.start()
@@ -392,6 +424,7 @@ final class AppController {
         lastSamples = samples
         hasLastRecording = !samples.isEmpty
         let seconds = AudioAnalysis.duration(of: samples)
+        let frontApp = frontAppAtStart
 
         guard let engine else {
             statusModel.phase = .idle
@@ -427,6 +460,8 @@ final class AppController {
                         self.hud.flash("No words recognized")
                     } else if case .failed = attempt.outcome {
                         self.hud.flash("Transcription failed")
+                    } else if attempt.outcome == .sentToFigma {
+                        // The HUD is already showing the build notice.
                     } else if let notice = attempt.notice {
                         self.hud.flash(notice)
                     } else {
@@ -505,6 +540,23 @@ final class AppController {
                         guard isCurrent else { return }
                     }
                     if self.preferences.addTrailingSpace { text += " " }
+                }
+
+                // Prompt dictated in Figma: offer to build it with FigmaClaud.
+                if mode == .prompt, attempt.notice == nil, self.shouldOfferFigma(frontApp: frontApp) {
+                    switch await self.chooseFigmaAction() {
+                    case .run:
+                        guard isCurrent else { return }
+                        self.lastTranscript = text
+                        attempt.outcome = .sentToFigma
+                        await self.startFigmaBuild(prompt: text)
+                        return
+                    case .paste:
+                        guard isCurrent else { return }
+                    case .cancel:
+                        attempt.outcome = .cancelled
+                        return
+                    }
                 }
 
                 self.lastTranscript = text
@@ -597,6 +649,82 @@ final class AppController {
         } catch {
             promptNotice = "Prompt mode failed: \(error.localizedDescription)"
             return nil
+        }
+    }
+
+    // MARK: - FigmaClaud
+
+    private func shouldOfferFigma(frontApp: String?) -> Bool {
+        guard preferences.figmaClaudEnabled, let frontApp else { return false }
+        return FigmaLinkGrabber.figmaBundleIDs.contains(frontApp) && !figmaRunner.isRunning
+    }
+
+    /// Asks "Build this in Figma?" in the HUD. ⌥Return runs, ⌥P pastes.
+    private func chooseFigmaAction() async -> FigmaDecision {
+        await withCheckedContinuation { (continuation: CheckedContinuation<FigmaDecision, Never>) in
+            MainActor.assumeIsolated {
+                self.pendingFigma = continuation
+                self.hud.show(mode: .figmaConfirm)
+                self.hotkeyMonitor.keyInterceptor = { [weak self] code, modifiers in
+                    guard let self, self.pendingFigma != nil, modifiers == [.option] else { return false }
+                    switch code {
+                    case 36, 76: self.resolveFigma(.run)   // Return, keypad Enter
+                    case 35: self.resolveFigma(.paste)     // P
+                    default: return false
+                    }
+                    return true
+                }
+            }
+        }
+    }
+
+    private func resolveFigma(_ decision: FigmaDecision) {
+        guard let continuation = pendingFigma else { return }
+        pendingFigma = nil
+        hotkeyMonitor.keyInterceptor = nil
+        if decision == .cancel { hud.hide() } else { hud.show(mode: .processing) }
+        continuation.resume(returning: decision)
+    }
+
+    /// Reads the open file's link and starts Claude Code in the background.
+    private func startFigmaBuild(prompt: String) async {
+        guard let claude = FigmaClaudRunner.findClaude(preferred: preferences.claudePath) else {
+            lastFigmaResult = "⚠︎ Claude Code wasn't found. Set its location in Settings › FigmaClaud."
+            hud.flash("Claude Code not found")
+            return
+        }
+        guard let link = await FigmaLinkGrabber.grab() else {
+            lastFigmaResult = "⚠︎ Couldn't read the Figma file's link. In Figma, press ⌘L (Copy link), then try again."
+            hud.flash("Couldn't get the Figma link")
+            return
+        }
+        let tools = preferences.figmaAllowedTools.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let plan = FigmaBuildPlan(prompt: prompt, link: link, model: preferences.figmaModel, allowedTools: tools)
+        do {
+            try figmaRunner.start(plan: plan, claudePath: claude)
+            figmaBuild = FigmaBuildStatus(step: "Starting Claude Code", steps: 0, startedAt: Date())
+            lastFigmaResult = nil
+            hud.flash("Building in Figma…", symbol: "hammer.fill", seconds: 2.5)
+        } catch {
+            lastFigmaResult = "⚠︎ Couldn't start Claude Code: \(error.localizedDescription)"
+            hud.flash("Couldn't start Claude Code")
+        }
+    }
+
+    func stopFigmaBuild() {
+        figmaRunner.stop()
+    }
+
+    private func figmaBuildFinished(success: Bool, message: String) {
+        let elapsed = figmaBuild.map { Date().timeIntervalSince($0.startedAt) }
+        let duration = elapsed.map { String(format: " (%.0f s)", $0) } ?? ""
+        figmaBuild = nil
+        lastFigmaResult = (success ? "✓ " : "⚠︎ ") + message + duration
+        notify(title: success ? "FigmaClaud finished" : "FigmaClaud stopped", body: message, id: "burble.figma")
+        if statusModel.phase == .idle {
+            hud.flash(success ? "Built in Figma" : "Figma build stopped",
+                      symbol: success ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
         }
     }
 
@@ -713,11 +841,11 @@ final class AppController {
         notify(title: "Burble paused", body: "\(app.name) is in a call. Dictation will resume when it ends.")
     }
 
-    private func notify(title: String, body: String) {
+    private func notify(title: String, body: String, id: String = "burble.meeting") {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        let request = UNNotificationRequest(identifier: "burble.meeting", content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
 
