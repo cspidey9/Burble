@@ -5,7 +5,11 @@ import SwiftUI
 @MainActor
 @Observable
 final class HUDModel {
-    enum Mode { case recording, locked, processing }
+    enum Mode: Equatable {
+        case recording, locked, processing
+        /// A short notice, e.g. "No words recognized".
+        case message(String, symbol: String)
+    }
     var mode: Mode = .recording
     var level: Float = 0
     /// Called when the ✕ button is clicked.
@@ -21,8 +25,11 @@ final class RecordingHUD {
 
     let model = HUDModel()
     private var panel: NSPanel?
+    private var hideWork: DispatchWorkItem?
 
     func show(mode: HUDModel.Mode) {
+        hideWork?.cancel()
+        hideWork = nil
         model.mode = mode
         model.level = 0
         let panel = self.panel ?? makePanel()
@@ -32,7 +39,19 @@ final class RecordingHUD {
     }
 
     func hide() {
+        hideWork?.cancel()
+        hideWork = nil
         panel?.orderOut(nil)
+    }
+
+    /// Shows a short message, then hides itself.
+    func flash(_ message: String, symbol: String = "exclamationmark.circle.fill", seconds: Double = 2.2) {
+        show(mode: .message(message, symbol: symbol))
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.panel?.orderOut(nil) }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     private func makePanel() -> NSPanel {
@@ -86,6 +105,9 @@ private struct HUDView: View {
             case .processing:
                 ProgressView().controlSize(.small)
                 Text("Transcribing").font(.callout)
+            case let .message(text, symbol):
+                Image(systemName: symbol).foregroundStyle(.orange)
+                Text(text).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 4)
             Button {

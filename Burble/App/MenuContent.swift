@@ -34,6 +34,19 @@ struct MenuContent: View {
         Button("Paste last transcript") { controller.pasteLastTranscript() }
             .disabled(controller.lastTranscript == nil)
 
+        if let attempt = controller.lastAttempt {
+            Divider()
+            Text("Last dictation: \(attempt.summary)")
+            if let heard = attempt.heard {
+                Text("Heard: “\(heard.isEmpty ? "(nothing)" : String(heard.prefix(60)))”")
+            }
+            if attempt.retriedWithoutGlossary {
+                Text("Retried without your dictionary words")
+            }
+            Button("Save last recording…") { controller.saveLastRecording() }
+                .disabled(!controller.hasLastRecording)
+        }
+
         Divider()
 
         Button("Settings…") { showSettings() }

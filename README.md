@@ -78,7 +78,7 @@ The master artwork is `Design/AppIcon.svg` (coral speech bubble with a waveform)
 
 ## Privacy
 
-- Audio never leaves your Mac. It's held in memory only while transcribing and is never written to disk.
+- Audio never leaves your Mac. It's held in memory only, and is written to disk only if you choose **Save last recording…** in the menu.
 - Your vocabulary is stored at `~/Library/Application Support/Burble/vocabulary.json`.
 - With Claude cleanup on, only the transcript **text** is sent to the Anthropic API. The API key is stored in your Keychain.
 

@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import Observation
 import UserNotifications
 import BurbleCore
@@ -29,6 +30,37 @@ final class AppController {
     private(set) var modelState: ModelState = .loading(Preferences.defaultWhisperModel)
     /// When permissions were last checked, shown in Settings › Permissions.
     private(set) var permissionsCheckedAt: Date?
+
+    /// What happened on the most recent dictation, shown in the menu for troubleshooting.
+    struct DictationAttempt: Equatable {
+        enum Outcome: Equatable {
+            case pasted
+            case silence
+            case noWords
+            case cancelled
+            case failed(String)
+        }
+        var date: Date
+        var audioSeconds: Double
+        var heard: String?
+        var retriedWithoutGlossary = false
+        var outcome: Outcome
+
+        var summary: String {
+            let secs = String(format: "%.1f s", audioSeconds)
+            switch outcome {
+            case .pasted: return "Pasted · \(secs) of audio"
+            case .silence: return "No speech heard · \(secs) of audio"
+            case .noWords: return "No words recognized · \(secs) of audio"
+            case .cancelled: return "Cancelled · \(secs) of audio"
+            case let .failed(message): return "Failed: \(message)"
+            }
+        }
+    }
+    private(set) var lastAttempt: DictationAttempt?
+    /// The last recording, kept in memory only so it can be saved for troubleshooting.
+    @ObservationIgnored private var lastSamples: [Float] = []
+    private(set) var hasLastRecording = false
 
     var status: DictationStatus { statusModel.status }
 
@@ -192,6 +224,7 @@ final class AppController {
     func cancelDictation() {
         switch statusModel.phase {
         case .idle:
+            hud.hide() // dismiss a message
             return
         case .recording:
             abortRecording()
@@ -240,10 +273,20 @@ final class AppController {
         guard statusModel.phase == .recording else { return }
         let samples = recorder.stop()
         playCue(preferences.stopSound)
+        lastSamples = samples
+        hasLastRecording = !samples.isEmpty
+        let seconds = AudioAnalysis.duration(of: samples)
 
-        guard let engine, !AudioAnalysis.isLikelySilence(samples) else {
+        guard let engine else {
             statusModel.phase = .idle
             hud.hide()
+            return
+        }
+        guard !AudioAnalysis.isLikelySilence(samples) else {
+            statusModel.phase = .idle
+            lastAttempt = DictationAttempt(date: Date(), audioSeconds: seconds, outcome: .silence)
+            // Very short presses are usually accidental; only explain longer ones.
+            if seconds >= 0.5 { hud.flash("No speech heard", symbol: "mic.slash.fill") } else { hud.hide() }
             return
         }
 
@@ -258,15 +301,32 @@ final class AppController {
         Task {
             // A cancelled run must not touch state: a new dictation may already be under way.
             var isCurrent: Bool { self.pipelineGeneration == generation }
+            var attempt = DictationAttempt(date: Date(), audioSeconds: seconds, outcome: .noWords)
             defer {
                 if isCurrent {
                     self.statusModel.phase = .idle
-                    self.hud.hide()
+                    self.lastAttempt = attempt
+                    if attempt.outcome == .noWords {
+                        self.hud.flash("No words recognized")
+                    } else if case .failed = attempt.outcome {
+                        self.hud.flash("Transcription failed")
+                    } else {
+                        self.hud.hide()
+                    }
                 }
             }
             do {
-                let raw = try await engine.transcribe(samples, prompt: prompt)
+                var raw = try await engine.transcribe(samples, prompt: prompt)
                 guard isCurrent else { return }
+                NSLog("Burble: transcript (glossary: \(prompt != nil)): \(raw)")
+                // The glossary prompt occasionally makes Whisper return nothing; retry without it.
+                if TranscriptFilter.clean(raw).isEmpty, prompt != nil {
+                    raw = try await engine.transcribe(samples, prompt: nil)
+                    guard isCurrent else { return }
+                    attempt.retriedWithoutGlossary = true
+                    NSLog("Burble: transcript (retry, no glossary): \(raw)")
+                }
+                attempt.heard = raw
                 var text = VocabularyProcessor.process(TranscriptFilter.clean(raw), vocabulary: vocabulary)
                 guard !text.isEmpty else { return }
 
@@ -279,12 +339,31 @@ final class AppController {
 
                 self.lastTranscript = text
                 self.statusModel.lastError = nil
+                attempt.outcome = .pasted
                 TextInserter.insert(text)
             } catch {
+                attempt.outcome = .failed(error.localizedDescription)
                 if isCurrent {
                     self.statusModel.lastError = "Transcription failed: \(error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    /// Saves the last recording as a WAV file the user picks, for troubleshooting.
+    func saveLastRecording() {
+        guard !lastSamples.isEmpty else { return }
+        let samples = lastSamples
+        NSApplication.shared.activate()
+        let panel = NSSavePanel()
+        panel.title = "Save Last Recording"
+        panel.nameFieldStringValue = "burble-last-recording.wav"
+        panel.allowedContentTypes = [.wav]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try WAVEncoder.encode(samples).write(to: url, options: .atomic)
+        } catch {
+            statusModel.lastError = "Couldn't save recording: \(error.localizedDescription)"
         }
     }
 
