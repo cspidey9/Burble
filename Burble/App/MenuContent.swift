@@ -39,7 +39,7 @@ struct MenuContent: View {
 
         if let build = controller.figmaBuild {
             Divider()
-            Text("FigmaClaud: \(build.step) · step \(build.steps)")
+            Text("Build: \(build.step) · step \(build.steps)")
             Button("Stop Figma build") { controller.stopFigmaBuild() }
         } else if let result = controller.lastFigmaResult {
             Divider()

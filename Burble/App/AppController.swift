@@ -78,7 +78,7 @@ final class AppController {
             case .noWords: return "No words recognized · \(secs) of audio"
             case .cancelled: return "Cancelled · \(secs) of audio"
             case let .failed(message): return "Failed: \(message)"
-            case .sentToFigma: return "Sent to FigmaClaud · \(secs) of audio"
+            case .sentToFigma: return "Sent to Build · \(secs) of audio"
             }
         }
 
@@ -713,7 +713,7 @@ final class AppController {
     private func runFigmaFlow(prompt: String, generation: Int) async -> FigmaFlowResult {
         func isCurrent() -> Bool { pipelineGeneration == generation }
         guard let claude = FigmaClaudRunner.findClaude(preferred: preferences.claudePath) else {
-            lastFigmaResult = "⚠︎ Claude Code wasn't found. Set its location in Settings › FigmaClaud."
+            lastFigmaResult = "⚠︎ Claude Code wasn't found. Set its location in Settings › Build."
             return .failed("Claude Code not found")
         }
         let tools = preferences.figmaAllowedTools.split(separator: ",")
@@ -733,7 +733,7 @@ final class AppController {
             guard link.nodeID != nil else {
                 let decision = await askFigma(.figmaWarning(
                     title: "Select a frame first",
-                    detail: "FigmaClaud only builds inside a frame you select. Select one in Figma, then try again."))
+                    detail: "Build only works inside a frame you select. Select one in Figma, then try again."))
                 if decision == .retry { continue }
                 return decision == .paste ? .paste : .cancelled
             }
@@ -800,7 +800,7 @@ final class AppController {
         let duration = elapsed.map { String(format: " (%.0f s)", $0) } ?? ""
         figmaBuild = nil
         lastFigmaResult = (success ? "✓ " : "⚠︎ ") + message + duration
-        notify(title: success ? "FigmaClaud finished" : "FigmaClaud stopped", body: message, id: "burble.figma")
+        notify(title: success ? "Build finished" : "Build stopped", body: message, id: "burble.figma")
         if statusModel.phase == .idle {
             hud.flash(success ? "Built in Figma" : "Figma build stopped",
                       symbol: success ? "checkmark.circle.fill" : "exclamationmark.circle.fill")

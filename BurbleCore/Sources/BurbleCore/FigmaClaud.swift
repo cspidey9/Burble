@@ -45,7 +45,7 @@ public enum FigmaTools {
     }
 }
 
-/// Tools a FigmaClaud run never needs; denied outright as a safety net.
+/// Tools a Build run never needs; denied outright as a safety net.
 let deniedCoreTools = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"]
 
 /// Step 1, read only: confirm the selection is a frame and draft a plan for approval.
@@ -178,7 +178,7 @@ public struct FigmaBuildPlan: Equatable, Sendable {
     public var systemPrompt: String {
         let frame = frameName.isEmpty ? "the selected frame" : "the frame “\(frameName)”"
         var text = """
-        You are FigmaClaud, building a design in the user's Figma file with the Figma MCP tools. \
+        You are Burble Build, building a design in the user's Figma file with the Figma MCP tools. \
         The user dictated the request, checked the plan below and approved building it, and is watching the canvas.
 
         Where to build: file key \(link.fileKey), inside \(frame) (node \(link.nodeID ?? "unknown")). \

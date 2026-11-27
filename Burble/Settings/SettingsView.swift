@@ -11,7 +11,7 @@ struct SettingsView: View {
             VocabularySettings().tabItem { Label("Vocabulary", systemImage: "character.book.closed") }
             CleanupSettings().tabItem { Label("AI Cleanup", systemImage: "sparkles") }
             MeetingSettings().tabItem { Label("Meetings", systemImage: "phone") }
-            FigmaClaudSettings().tabItem { Label("FigmaClaud", systemImage: "hammer") }
+            FigmaClaudSettings().tabItem { Label("Build", systemImage: "hammer") }
             PermissionSettings().tabItem { Label("Permissions", systemImage: "lock.shield") }
         }
         .frame(width: 600, height: 460)
@@ -589,7 +589,7 @@ private struct MeetingSettings: View {
     }
 }
 
-// MARK: - FigmaClaud
+// MARK: - Build (FigmaClaud)
 
 private struct FigmaClaudSettings: View {
     @Environment(AppController.self) private var controller

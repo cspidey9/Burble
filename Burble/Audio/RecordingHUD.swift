@@ -267,7 +267,7 @@ private struct FigmaConfirmBar: View {
             Image(systemName: "hammer.fill").foregroundStyle(.purple)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Build this in Figma?").font(.callout.weight(.medium))
-                Text("FigmaClaud · Claude Code on your Max plan").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text("Build · Claude Code on your Max plan").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 6)
             Button("Paste instead") { model.onFigmaDecision?(.paste) }

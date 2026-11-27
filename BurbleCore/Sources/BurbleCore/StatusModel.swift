@@ -31,7 +31,7 @@ public enum DictationStatus: Equatable, Sendable {
         case .cleaning: return "Polishing…"
         case let .pausedForMeeting(appName): return "Paused: \(appName) call"
         case let .error(message): return "Error: \(message)"
-        case let .building(step): return "FigmaClaud: \(step)…"
+        case let .building(step): return "Build: \(step)…"
         }
     }
 

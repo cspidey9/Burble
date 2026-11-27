@@ -79,7 +79,7 @@ final class FigmaClaudRunner {
     /// An empty folder to run in, so no project's CLAUDE.md or settings change the run.
     private static func workFolder() throws -> URL {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Burble/FigmaClaud", isDirectory: true)
+            .appendingPathComponent("Burble/Build", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
