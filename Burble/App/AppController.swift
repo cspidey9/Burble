@@ -106,9 +106,14 @@ final class AppController {
         var step: String
         var steps: Int
         var startedAt: Date
+        var frameName: String = ""
     }
     /// The build running in the background, if any.
-    private(set) var figmaBuild: FigmaBuildStatus?
+    private(set) var figmaBuild: FigmaBuildStatus? {
+        didSet { updateBuildBar() }
+    }
+    /// The user hid the progress bar for the current build.
+    @ObservationIgnored private var buildBarHidden = false
     /// How the last build ended, shown in the menu.
     private(set) var lastFigmaResult: String?
     @ObservationIgnored private let figmaRunner = FigmaClaudRunner()
@@ -160,10 +165,16 @@ final class AppController {
         hud.model.onPick = { [weak self] pick in self?.resolvePick(pick) }
         hud.model.onExpand = { [weak self] in self?.expandChoice() }
         hud.model.onFigmaDecision = { [weak self] decision in self?.resolveFigma(decision) }
+        hud.model.onStopBuild = { [weak self] in self?.stopFigmaBuild() }
+        hud.model.onHideBuild = { [weak self] in
+            self?.buildBarHidden = true
+            self?.updateBuildBar()
+        }
         figmaRunner.onProgress = { [weak self] step, steps in
             guard let self else { return }
             let started = self.figmaBuild?.startedAt ?? Date()
-            self.figmaBuild = FigmaBuildStatus(step: step, steps: steps, startedAt: started)
+            let frame = self.figmaBuild?.frameName ?? ""
+            self.figmaBuild = FigmaBuildStatus(step: step, steps: steps, startedAt: started, frameName: frame)
         }
         figmaRunner.onFinish = { [weak self] success, message in self?.figmaBuildFinished(success: success, message: message) }
         recorder.onLevel = { [weak self] level in
@@ -524,7 +535,7 @@ final class AppController {
                     } else if case .failed = attempt.outcome {
                         self.hud.flash("Transcription failed")
                     } else if attempt.outcome == .sentToFigma {
-                        // The HUD is already showing the build notice.
+                        self.hud.hide() // reveals the Build progress bar
                     } else if let notice = attempt.notice {
                         self.hud.flash(notice)
                     } else {
@@ -844,9 +855,10 @@ final class AppController {
                                           allowedTools: tools)
                 do {
                     try figmaRunner.start(plan: plan, claudePath: claude)
-                    figmaBuild = FigmaBuildStatus(step: "Starting Claude Code", steps: 0, startedAt: Date())
+                    buildBarHidden = false
+                    figmaBuild = FigmaBuildStatus(step: "Starting Claude Code", steps: 0, startedAt: Date(),
+                                                  frameName: check.nodeName)
                     lastFigmaResult = nil
-                    hud.flash("Building in Figma…", symbol: "hammer.fill", seconds: 2.5)
                     return .started
                 } catch {
                     lastFigmaResult = "⚠︎ Couldn't start Claude Code: \(error.localizedDescription)"
@@ -861,6 +873,22 @@ final class AppController {
             }
         }
         return .cancelled
+    }
+
+    /// Keeps the HUD's Build progress bar in sync with the running build.
+    private func updateBuildBar() {
+        if let build = figmaBuild, !buildBarHidden {
+            hud.background = .buildProgress(frameName: build.frameName, step: build.step,
+                                            steps: build.steps, startedAt: build.startedAt)
+        } else {
+            hud.background = nil
+        }
+    }
+
+    /// Shows the progress bar again after it was hidden.
+    func showBuildBar() {
+        buildBarHidden = false
+        updateBuildBar()
     }
 
     func stopFigmaBuild() {

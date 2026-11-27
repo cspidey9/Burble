@@ -31,6 +31,8 @@ final class HUDModel {
         case figmaWarning(title: String, detail: String)
         /// The read-only check passed: approve the plan before anything is written.
         case figmaPlan(frameName: String, plan: String)
+        /// A Build running in the background.
+        case buildProgress(frameName: String, step: String, steps: Int, startedAt: Date)
     }
     var mode: Mode = .recording
     var level: Float = 0
@@ -46,6 +48,9 @@ final class HUDModel {
     @ObservationIgnored var onExpand: (() -> Void)?
     /// Called when Run in Figma / Build / Paste instead / Try again is clicked.
     @ObservationIgnored var onFigmaDecision: ((FigmaDecision) -> Void)?
+    /// Build progress bar buttons.
+    @ObservationIgnored var onStopBuild: (() -> Void)?
+    @ObservationIgnored var onHideBuild: (() -> Void)?
 
     static func size(for mode: Mode) -> NSSize {
         switch mode {
@@ -54,6 +59,7 @@ final class HUDModel {
         case .working: return NSSize(width: 300, height: 44)
         case .figmaWarning: return NSSize(width: 560, height: 64)
         case .figmaPlan: return NSSize(width: 600, height: 300)
+        case .buildProgress: return NSSize(width: 420, height: 62)
         case .compare: return NSSize(width: 840, height: 460)
         default: return NSSize(width: 210, height: 44)
         }
@@ -70,12 +76,36 @@ final class RecordingHUD {
     private var panel: NSPanel?
     private var hideWork: DispatchWorkItem?
 
+    /// Shown whenever nothing else is (e.g. Build progress). Dictation and messages
+    /// take over temporarily, and it comes back when they're done.
+    var background: HUDModel.Mode? {
+        didSet { refreshBackground() }
+    }
+
+    private var showingBackground: Bool {
+        guard panel?.isVisible == true else { return false }
+        if case .buildProgress = model.mode { return true }
+        return false
+    }
+
+    private func refreshBackground() {
+        guard let background else {
+            if showingBackground { panel?.orderOut(nil) }
+            return
+        }
+        if showingBackground {
+            model.mode = background            // update in place, no flicker
+        } else if panel?.isVisible != true {
+            show(mode: background)
+        }
+    }
+
     func show(mode: HUDModel.Mode) {
         hideWork?.cancel()
         hideWork = nil
         switch mode {
         case .recording, .locked, .processing, .message: model.level = 0
-        case .choice, .compare, .figmaConfirm, .working, .figmaWarning, .figmaPlan: break
+        case .choice, .compare, .figmaConfirm, .working, .figmaWarning, .figmaPlan, .buildProgress: break
         }
         model.mode = mode
         let panel = self.panel ?? makePanel()
@@ -88,14 +118,18 @@ final class RecordingHUD {
     func hide() {
         hideWork?.cancel()
         hideWork = nil
-        panel?.orderOut(nil)
+        if let background {
+            show(mode: background)
+        } else {
+            panel?.orderOut(nil)
+        }
     }
 
     /// Shows a short message, then hides itself.
     func flash(_ message: String, symbol: String = "exclamationmark.circle.fill", seconds: Double = 2.2) {
         show(mode: .message(message, symbol: symbol))
         let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated { self?.panel?.orderOut(nil) }
+            MainActor.assumeIsolated { self?.hide() }
         }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
@@ -156,6 +190,8 @@ private struct HUDView: View {
                 FigmaWarningBar(model: model, title: title, detail: detail)
             case let .figmaPlan(frameName, plan):
                 FigmaPlanCard(model: model, frameName: frameName, plan: plan)
+            case let .buildProgress(frameName, step, steps, startedAt):
+                BuildProgressBar(model: model, frameName: frameName, step: step, steps: steps, startedAt: startedAt)
             default:
                 StatusPill(model: model)
             }
@@ -213,7 +249,7 @@ private struct StatusPill: View {
             case let .working(text):
                 ProgressView().controlSize(.small)
                 Text(text).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
-            case .choice, .compare, .figmaConfirm, .figmaWarning, .figmaPlan:
+            case .choice, .compare, .figmaConfirm, .figmaWarning, .figmaPlan, .buildProgress:
                 EmptyView()
             }
             Spacer(minLength: 4)
@@ -349,6 +385,57 @@ private struct FigmaPlanCard: View {
             .controlSize(.large)
         }
         .padding(16)
+    }
+}
+
+/// Shown while a Build runs: step, step count, elapsed time and an animated bar.
+private struct BuildProgressBar: View {
+    let model: HUDModel
+    let frameName: String
+    let step: String
+    let steps: Int
+    let startedAt: Date
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: "hammer.fill")
+                    .foregroundStyle(.purple)
+                    .symbolEffect(.pulse, options: .repeating)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Building in “\(frameName.isEmpty ? "selected frame" : frameName)”")
+                        .font(.callout.weight(.medium)).lineLimit(1)
+                    TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                        Text("\(step) · step \(steps) · \(Self.elapsed(from: startedAt, to: context.date))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 6)
+                Button("Stop") { model.onStopBuild?() }
+                    .controlSize(.small)
+                    .help("Stop the build (what's already built stays; undo with version history)")
+                Button {
+                    model.onHideBuild?()
+                } label: {
+                    Image(systemName: "chevron.down.circle.fill")
+                        .font(.system(size: 18))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Hide this bar (progress stays in the menu bar)")
+            }
+            ProgressView()
+                .progressViewStyle(.linear)
+                .tint(.purple)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 18)
+    }
+
+    static func elapsed(from start: Date, to now: Date) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(start)))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }
 
