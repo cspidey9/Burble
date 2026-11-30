@@ -93,6 +93,10 @@ private struct GeneralSettings: View {
                     Text("Burble always stays in the menu bar. Turn this on to also keep it in the Dock; clicking the Dock icon opens Settings.")
                 }
                 .onChange(of: prefs.showInDock) { _, _ in controller.applyDockVisibility() }
+                Toggle(isOn: $prefs.matchSurroundingText) {
+                    Text("Match surrounding text")
+                    Text("When you dictate into an existing sentence, Burble uses lowercase, drops the trailing period and fixes spacing. Works in apps that share their text with macOS (Notes, Mail, Messages, Pages and most native apps). Words in your Vocabulary keep their capitals.")
+                }
                 Toggle("Add a space after each dictation", isOn: $prefs.addTrailingSpace)
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in setLaunchAtLogin(enabled) }

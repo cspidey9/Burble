@@ -630,7 +630,14 @@ final class AppController {
                         attempt.aiSeconds = Date().timeIntervalSince(aiStart)
                         guard isCurrent else { return }
                     }
-                    if self.preferences.addTrailingSpace { text += " " }
+                    // Fit the text to where it's going: lowercase mid-sentence, no stray period, spaces.
+                    if self.preferences.matchSurroundingText, let context = FocusedTextContext.read() {
+                        text = ContextualFormatter.adjust(text, before: context.before, after: context.after,
+                                                          preserve: vocabulary.preferredSpellings,
+                                                          trailingSpaceAtEnd: self.preferences.addTrailingSpace)
+                    } else if self.preferences.addTrailingSpace {
+                        text += " "
+                    }
                 }
 
                 // Build key: go straight to the frame check and plan approval.
