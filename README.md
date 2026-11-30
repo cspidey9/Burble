@@ -49,6 +49,16 @@ On first launch:
 
 Signing with your own team keeps permissions stable between rebuilds. With ad-hoc signing, macOS forgets them on every build.
 
+## Install (run without Xcode)
+
+Builds a Release copy, installs it in /Applications and starts it. Run it again after each `git pull` to update:
+
+```bash
+./scripts/install.sh
+```
+
+Then turn on **Settings › General › Launch at login**. If macOS asks for permissions again, allow them for the copy in Applications.
+
 ## Run the unit tests
 
 The logic (hotkey timing, vocabulary, status rules, meeting detection, Claude request/response handling) lives in the `BurbleCore` package and is tested without a microphone:
