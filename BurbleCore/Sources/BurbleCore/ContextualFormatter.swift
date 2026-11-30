@@ -47,6 +47,17 @@ public enum ContextualFormatter {
         return result
     }
 
+    /// When the surrounding text can't be read: a dictation of one to three words is
+    /// almost always an edit inside a sentence, so drop the capital and the trailing
+    /// period. Returns nil when the rule doesn't apply (longer text, or ending in ? or !).
+    public static func shortPhraseFallback(_ text: String, preserve: [String] = [], maxWords: Int = 3) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = trimmed.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty, words.count <= maxWords else { return nil }
+        guard let last = trimmed.last, last != "?", last != "!" else { return nil }
+        return removingFinalPeriod(lowercasingFirstWord(trimmed, preserve: preserve))
+    }
+
     enum Position { case sentenceStart, midSentence }
 
     static func position(before: String) -> Position {

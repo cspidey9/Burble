@@ -58,6 +58,20 @@ final class ContextualFormatterTests: XCTestCase {
         XCTAssertEqual(adjust("And then...", "so ", " we left"), "and then...")
     }
 
+    func testShortPhraseFallback() {
+        XCTAssertEqual(ContextualFormatter.shortPhraseFallback("To run."), "to run")
+        XCTAssertEqual(ContextualFormatter.shortPhraseFallback("Design."), "design")
+        XCTAssertEqual(ContextualFormatter.shortPhraseFallback("  Next steps  "), "next steps")
+        XCTAssertEqual(ContextualFormatter.shortPhraseFallback("I agree."), "I agree")
+        XCTAssertEqual(ContextualFormatter.shortPhraseFallback("API docs."), "API docs")
+        XCTAssertEqual(ContextualFormatter.shortPhraseFallback("Burble app.", preserve: ["Burble"]), "Burble app")
+        XCTAssertEqual(ContextualFormatter.shortPhraseFallback("And then..."), "and then...")
+        XCTAssertNil(ContextualFormatter.shortPhraseFallback("Sounds good!"))
+        XCTAssertNil(ContextualFormatter.shortPhraseFallback("Can you?"))
+        XCTAssertNil(ContextualFormatter.shortPhraseFallback("This is four words."))
+        XCTAssertNil(ContextualFormatter.shortPhraseFallback("   "))
+    }
+
     func testEmptyTextUnchanged() {
         XCTAssertEqual(adjust("  ", "a ", "b"), "  ")
     }

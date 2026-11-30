@@ -97,6 +97,12 @@ private struct GeneralSettings: View {
                     Text("Match surrounding text")
                     Text("When you dictate into an existing sentence, Burble uses lowercase, drops the trailing period and fixes spacing. Works in apps that share their text with macOS (Notes, Mail, Messages, Pages and most native apps). Words in your Vocabulary keep their capitals.")
                 }
+                if prefs.matchSurroundingText {
+                    Toggle(isOn: $prefs.shortPhraseFallback) {
+                        Text("Treat short phrases as edits in other apps")
+                        Text("In apps that don't share their text (such as Teams), a dictation of one to three words is pasted without a capital letter or final period. Phrases ending in ? or ! are left as they are.")
+                    }
+                }
                 Toggle("Add a space after each dictation", isOn: $prefs.addTrailingSpace)
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in setLaunchAtLogin(enabled) }

@@ -645,6 +645,12 @@ final class AppController {
                                                           preserve: vocabulary.preferredSpellings,
                                                           trailingSpaceAtEnd: self.preferences.addTrailingSpace)
                         attempt.surroundingText = "Matched to the surrounding text"
+                    } else if self.preferences.matchSurroundingText, self.preferences.shortPhraseFallback,
+                              let short = ContextualFormatter.shortPhraseFallback(text, preserve: vocabulary.preferredSpellings) {
+                        // The app (e.g. Teams) didn't share its text: a 1–3 word dictation is treated as an edit.
+                        text = short
+                        let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "This app"
+                        attempt.surroundingText = "\(app) didn't share its text; pasted as a short edit (no capital or period)"
                     } else {
                         if self.preferences.addTrailingSpace { text += " " }
                         if self.preferences.matchSurroundingText {

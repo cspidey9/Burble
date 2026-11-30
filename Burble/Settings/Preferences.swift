@@ -104,6 +104,7 @@ final class Preferences {
         static let soundVolume = "soundVolume"
         static let addTrailingSpace = "addTrailingSpace"
         static let matchSurroundingText = "matchSurroundingText"
+        static let shortPhraseFallback = "shortPhraseFallback"
         static let watchedApps = "watchedApps"
         static let customCombo = "customCombo"
     }
@@ -159,6 +160,8 @@ final class Preferences {
     var addTrailingSpace: Bool { didSet { defaults.set(addTrailingSpace, forKey: Key.addTrailingSpace) } }
     /// Fit dictation to the text around the cursor (case, trailing period, spaces).
     var matchSurroundingText: Bool { didSet { defaults.set(matchSurroundingText, forKey: Key.matchSurroundingText) } }
+    /// In apps that don't share their text: treat 1–3 word dictations as edits (no capital, no period).
+    var shortPhraseFallback: Bool { didSet { defaults.set(shortPhraseFallback, forKey: Key.shortPhraseFallback) } }
     var watchedApps: [WatchedApp] {
         didSet { defaults.set(try? JSONEncoder().encode(watchedApps), forKey: Key.watchedApps) }
     }
@@ -174,6 +177,7 @@ final class Preferences {
             Key.soundVolume: DictationSound.defaultVolume,
             Key.addTrailingSpace: true,
             Key.matchSurroundingText: true,
+            Key.shortPhraseFallback: true,
         ])
         isEnabled = defaults.bool(forKey: Key.isEnabled)
         hotkeyTrigger = defaults.string(forKey: Key.hotkeyTrigger).flatMap(HotkeyTrigger.init(rawValue:)) ?? .rightOption
@@ -208,6 +212,7 @@ final class Preferences {
         soundVolume = DictationSound.clampedVolume(defaults.double(forKey: Key.soundVolume))
         addTrailingSpace = defaults.bool(forKey: Key.addTrailingSpace)
         matchSurroundingText = defaults.bool(forKey: Key.matchSurroundingText)
+        shortPhraseFallback = defaults.bool(forKey: Key.shortPhraseFallback)
         watchedApps = defaults.data(forKey: Key.watchedApps)
             .flatMap { try? JSONDecoder().decode([WatchedApp].self, from: $0) }
             ?? MeetingPolicy.defaultWatchedApps
