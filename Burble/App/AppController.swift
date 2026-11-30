@@ -73,6 +73,8 @@ final class AppController {
         var aiSeconds: Double?
         /// "Faithful" or "Enhanced" when prompt mode offered a choice.
         var pick: String?
+        /// Whether the text around the cursor could be read (dictation only).
+        var surroundingText: String?
 
         var summary: String {
             let secs = String(format: "%.1f s", audioSeconds)
@@ -480,6 +482,12 @@ final class AppController {
         }
         currentMode = mode
         frontAppAtStart = frontApp
+        // Ask web-based apps (Claude, Slack, Teams, browsers) to expose their text now,
+        // so it can be read when dictation ends.
+        if mode == .dictation, preferences.matchSurroundingText,
+           let app = NSWorkspace.shared.frontmostApplication {
+            FocusedTextContext.prepare(pid: app.processIdentifier, bundleID: app.bundleIdentifier)
+        }
         hud.model.isPromptMode = mode != .dictation
         hud.model.isBuildMode = mode == .build
         do {
@@ -631,12 +639,18 @@ final class AppController {
                         guard isCurrent else { return }
                     }
                     // Fit the text to where it's going: lowercase mid-sentence, no stray period, spaces.
-                    if self.preferences.matchSurroundingText, let context = FocusedTextContext.read() {
+                    let context = self.preferences.matchSurroundingText ? FocusedTextContext.read() : nil
+                    if let context {
                         text = ContextualFormatter.adjust(text, before: context.before, after: context.after,
                                                           preserve: vocabulary.preferredSpellings,
                                                           trailingSpaceAtEnd: self.preferences.addTrailingSpace)
-                    } else if self.preferences.addTrailingSpace {
-                        text += " "
+                        attempt.surroundingText = "Matched to the surrounding text"
+                    } else {
+                        if self.preferences.addTrailingSpace { text += " " }
+                        if self.preferences.matchSurroundingText {
+                            let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "This app"
+                            attempt.surroundingText = "\(app) didn't share its text, so it was pasted as is"
+                        }
                     }
                 }
 

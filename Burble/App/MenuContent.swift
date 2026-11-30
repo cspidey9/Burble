@@ -62,6 +62,7 @@ struct MenuContent: View {
                 if let notice = attempt.notice { Text("⚠︎ \(notice)") }
                 if let detail = attempt.detail { Text(String(detail.prefix(80))) }
                 if attempt.retriedWithoutGlossary { Text("Retried without your dictionary words") }
+                if let surrounding = attempt.surroundingText { Text(surrounding) }
                 Divider()
                 Button("Save last recording…") { controller.saveLastRecording() }
                     .disabled(!controller.hasLastRecording)
