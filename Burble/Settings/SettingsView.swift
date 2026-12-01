@@ -155,6 +155,12 @@ private struct GeneralSettings: View {
                         .font(.caption)
                         .fontWeight(.regular)
                         .foregroundStyle(.secondary)
+                    if WhisperKitEngine.isIntelMac {
+                        Text("This Mac has an Intel processor, so transcription is slower than on Apple silicon. If it feels sluggish, choose Balanced or Fastest.")
+                            .font(.caption)
+                            .fontWeight(.regular)
+                            .foregroundStyle(.orange)
+                    }
                 }
             }
             .onAppear(perform: syncModelChoice)

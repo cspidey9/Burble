@@ -20,7 +20,7 @@ Inspired by Handy and Wispr Flow.
 
 ## Requirements
 
-- macOS 26 (Tahoe) on Apple Silicon
+- macOS 26 (Tahoe). Apple silicon recommended; Intel Macs work too (slower transcription, and on-device AI cleanup isn't available, so use Claude)
 - Xcode 26
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
 

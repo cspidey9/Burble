@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 import WhisperKit
 
@@ -18,7 +19,23 @@ actor WhisperKitEngine {
 
     func load() async throws {
         let config = WhisperKitConfig(model: modelName, verbose: false, prewarm: true, load: true, download: true)
+        if Self.isIntelMac {
+            // Intel Macs have no Neural Engine: run the model on the CPU and GPU.
+            config.computeOptions = ModelComputeOptions(melCompute: .cpuAndGPU,
+                                                        audioEncoderCompute: .cpuAndGPU,
+                                                        textDecoderCompute: .cpuAndGPU,
+                                                        prefillCompute: .cpuOnly)
+        }
         pipe = try await WhisperKit(config)
+    }
+
+    /// True when running natively on an Intel processor.
+    static var isIntelMac: Bool {
+        #if arch(x86_64)
+        return true
+        #else
+        return false
+        #endif
     }
 
     /// Releases the model from memory.

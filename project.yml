@@ -44,6 +44,10 @@ targets:
         PRODUCT_NAME: Burble
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
+        # Universal app (Apple silicon + Intel). FoundationModels is weak-linked because
+        # Apple Intelligence isn't available on Intel Macs.
+        ARCHS: "$(ARCHS_STANDARD)"
+        OTHER_LDFLAGS: "$(inherited) -weak_framework FoundationModels"
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic
         # Signing team, saved here so `xcodegen generate` keeps it and macOS

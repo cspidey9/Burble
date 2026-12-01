@@ -21,9 +21,16 @@ extension CleanupProvider {
 /// Apple's on-device model (macOS 26, requires Apple Intelligence to be turned on).
 /// Private and free; nothing leaves the Mac.
 struct AppleFoundationCleanup: CleanupProvider {
-    static var isAvailable: Bool { SystemLanguageModel.default.isAvailable }
+    static var isAvailable: Bool {
+        // Apple Intelligence needs Apple silicon; don't touch the framework on Intel Macs.
+        guard !WhisperKitEngine.isIntelMac else { return false }
+        return SystemLanguageModel.default.isAvailable
+    }
 
     static var unavailableReason: String? {
+        if WhisperKitEngine.isIntelMac {
+            return "Apple's on-device model needs a Mac with Apple silicon. Use Claude on this Mac."
+        }
         switch SystemLanguageModel.default.availability {
         case .available:
             return nil
