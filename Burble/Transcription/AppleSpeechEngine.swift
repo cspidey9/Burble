@@ -20,6 +20,7 @@ actor AppleSpeechEngine: SpeechEngine {
         case notAuthorized
         case unavailable
         case audioFormat
+        case timedOut
 
         var errorDescription: String? {
             switch self {
@@ -29,6 +30,8 @@ actor AppleSpeechEngine: SpeechEngine {
                 return "Apple's speech recognizer isn't available right now. Check your internet connection."
             case .audioFormat:
                 return "Couldn't prepare the audio for Apple Speech."
+            case .timedOut:
+                return "Apple Speech didn't respond in time. Check your internet connection and try again."
             }
         }
     }
@@ -73,7 +76,7 @@ actor AppleSpeechEngine: SpeechEngine {
 
         let once = ResumeOnce()
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
-            _ = recognizer.recognitionTask(with: request) { result, error in
+            let task = recognizer.recognitionTask(with: request) { result, error in
                 if let result, result.isFinal {
                     once.run { continuation.resume(returning: result.bestTranscription.formattedString) }
                 } else if let error {
@@ -84,6 +87,13 @@ actor AppleSpeechEngine: SpeechEngine {
                     } else {
                         once.run { continuation.resume(throwing: error) }
                     }
+                }
+            }
+            // Never leave a dictation stuck on "Transcribing" (e.g. offline with server recognition).
+            DispatchQueue.global().asyncAfter(deadline: .now() + 30) {
+                once.run {
+                    task.cancel()
+                    continuation.resume(throwing: EngineError.timedOut)
                 }
             }
         }
