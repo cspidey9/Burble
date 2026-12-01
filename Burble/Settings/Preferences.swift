@@ -50,6 +50,30 @@ enum HotkeyTrigger: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+/// Which speech-to-text engine to use.
+enum SpeechEngineKind: String, CaseIterable, Identifiable, Codable {
+    /// Apple Speech on Intel Macs (WhisperKit crashes there), Whisper on Apple silicon.
+    case automatic
+    case whisper
+    case apple
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .whisper: return "Whisper (on this Mac)"
+        case .apple: return "Apple Speech"
+        }
+    }
+
+    /// The engine actually used on this Mac.
+    var resolved: SpeechEngineKind {
+        guard self == .automatic else { return self }
+        return WhisperKitEngine.isIntelMac ? .apple : .whisper
+    }
+}
+
 /// The speech models offered in Settings. Any other WhisperKit model can be typed in as "Custom".
 struct SpeechModelPreset: Identifiable, Hashable {
     let id: String      // WhisperKit model name
@@ -88,6 +112,7 @@ final class Preferences {
         static let playSounds = "playSounds"
         static let showInDock = "showInDock"
         static let autoLoadModel = "autoLoadModel"
+        static let speechEngine = "speechEngine"
         static let promptModeEnabled = "promptModeEnabled"
         static let promptHotkeyTrigger = "promptHotkeyTrigger"
         static let promptCustomCombo = "promptCustomCombo"
@@ -125,6 +150,7 @@ final class Preferences {
     var showInDock: Bool { didSet { defaults.set(showInDock, forKey: Key.showInDock) } }
     /// False after the user removes the model, so it isn't silently re-downloaded at launch.
     var autoLoadModel: Bool { didSet { defaults.set(autoLoadModel, forKey: Key.autoLoadModel) } }
+    var speechEngine: SpeechEngineKind { didSet { defaults.set(speechEngine.rawValue, forKey: Key.speechEngine) } }
 
     // Prompt mode: a second hotkey that turns speech into a structured prompt.
     var promptModeEnabled: Bool { didSet { defaults.set(promptModeEnabled, forKey: Key.promptModeEnabled) } }
@@ -189,6 +215,7 @@ final class Preferences {
         playSounds = defaults.bool(forKey: Key.playSounds)
         showInDock = defaults.bool(forKey: Key.showInDock)
         autoLoadModel = defaults.bool(forKey: Key.autoLoadModel)
+        speechEngine = defaults.string(forKey: Key.speechEngine).flatMap(SpeechEngineKind.init(rawValue:)) ?? .automatic
         promptModeEnabled = defaults.bool(forKey: Key.promptModeEnabled)
         // MacBook keyboards have no Right Control, so Right Command is the default second key.
         promptHotkeyTrigger = defaults.string(forKey: Key.promptHotkeyTrigger)

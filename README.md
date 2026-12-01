@@ -20,7 +20,7 @@ Inspired by Handy and Wispr Flow.
 
 ## Requirements
 
-- macOS 26 (Tahoe). Apple silicon recommended; Intel Macs work too (slower transcription, and on-device AI cleanup isn't available, so use Claude)
+- macOS 26 (Tahoe). Apple silicon recommended. Intel Macs work too: WhisperKit crashes on Intel, so Burble uses Apple Speech there (Apple processes the audio on its servers), and on-device AI cleanup isn't available, so use Claude
 - Xcode 26
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
 

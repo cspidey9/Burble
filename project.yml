@@ -31,6 +31,7 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true
         NSMicrophoneUsageDescription: Burble listens only while you hold the dictation key, and transcribes on your Mac.
+        NSSpeechRecognitionUsageDescription: On Macs where Burble uses Apple Speech, your dictation is transcribed by Apple's speech recognizer.
     entitlements:
       path: Burble/Burble.entitlements
       properties:

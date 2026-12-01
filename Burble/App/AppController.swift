@@ -141,7 +141,7 @@ final class AppController {
     @ObservationIgnored private let recorder = AudioRecorder()
     @ObservationIgnored private let meetingDetector = MeetingDetector()
     @ObservationIgnored private let hud = RecordingHUD()
-    @ObservationIgnored private var engine: WhisperKitEngine?
+    @ObservationIgnored private var engine: (any SpeechEngine)?
     @ObservationIgnored private var permissionTimer: Timer?
     @ObservationIgnored private var started = false
     /// Bumped whenever a dictation is cancelled, so an in-flight transcription
@@ -204,7 +204,7 @@ final class AppController {
             refreshPermissions()
         }
         startHotkeyWhenPermitted()
-        if preferences.autoLoadModel {
+        if preferences.autoLoadModel || preferences.speechEngine.resolved == .apple {
             loadModel()
         } else {
             markNoModel(preferences.whisperModel)
@@ -275,20 +275,25 @@ final class AppController {
         }
     }
 
+    /// Display name used in model status when Apple Speech is the engine.
+    static let appleSpeechName = "Apple Speech"
+
     func loadModel() {
-        let name = preferences.whisperModel
-        preferences.autoLoadModel = true
+        let useApple = preferences.speechEngine.resolved == .apple
+        let name = useApple ? Self.appleSpeechName : preferences.whisperModel
+        if !useApple { preferences.autoLoadModel = true }
         statusModel.modelReady = false
         statusModel.lastError = nil
         modelState = .loading(name)
-        let engine = WhisperKitEngine(modelName: name)
+        let engine: any SpeechEngine = useApple ? AppleSpeechEngine() : WhisperKitEngine(modelName: name)
         self.engine = engine
         Task {
             do {
                 try await engine.load()
                 guard self.engine === engine else { return } // superseded by a newer load
                 statusModel.modelReady = true
-                modelState = .ready(name, loadedAt: Date(), bytesOnDisk: ModelStorage.sizeOnDisk(of: name))
+                modelState = .ready(name, loadedAt: Date(),
+                                    bytesOnDisk: useApple ? nil : ModelStorage.sizeOnDisk(of: name))
             } catch {
                 guard self.engine === engine else { return }
                 statusModel.lastError = "Speech model failed to load: \(error.localizedDescription)"
@@ -300,7 +305,7 @@ final class AppController {
     /// Unloads the speech model and deletes its download. Dictation is off until a model is downloaded again.
     func removeModel() {
         let name = modelState.modelName
-        if let engine { Task { await engine.unload() } }
+        if let whisper = engine as? WhisperKitEngine { Task { await whisper.unload() } }
         engine = nil
         abortRecording()
         do {

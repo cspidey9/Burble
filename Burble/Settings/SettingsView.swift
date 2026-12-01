@@ -128,41 +128,66 @@ private struct GeneralSettings: View {
                 }
             }
             Section {
-                Picker("Model", selection: $modelChoice) {
-                    ForEach(SpeechModelPreset.all) { Text($0.title).tag($0.id) }
-                    Text("Custom…").tag("custom")
+                Picker("Engine", selection: $prefs.speechEngine) {
+                    ForEach(SpeechEngineKind.allCases) { kind in
+                        if kind == .automatic {
+                            Text("Automatic (\(SpeechEngineKind.automatic.resolved == .apple ? "Apple Speech" : "Whisper"))").tag(kind)
+                        } else {
+                            Text(kind.label).tag(kind)
+                        }
+                    }
                 }
-                if let preset = SpeechModelPreset.all.first(where: { $0.id == modelChoice }) {
-                    Text(preset.detail).font(.caption).foregroundStyle(.secondary)
-                }
-                if modelChoice == "custom" {
-                    TextField("Model name", text: $customModel,
-                              prompt: Text("e.g. openai_whisper-medium.en"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                    Text("Any model name from Argmax's WhisperKit collection on Hugging Face.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                HStack(alignment: .center) {
-                    modelStatus
-                    Spacer()
-                    modelAction
+                if prefs.speechEngine.resolved == .apple {
+                    let onDevice = AppleSpeechEngine.supportsOnDevice
+                    Label(onDevice
+                          ? "Apple Speech runs on this Mac. Your Vocabulary words are used as hints."
+                          : "On this Mac, Apple Speech sends your audio to Apple's servers to transcribe it (this Mac can't do it on-device). Your Vocabulary words are used as hints.",
+                          systemImage: onDevice ? "lock.fill" : "icloud")
+                        .font(.caption)
+                        .foregroundStyle(onDevice ? Color.secondary : Color.orange)
+                    HStack(alignment: .center) {
+                        modelStatus
+                        Spacer()
+                    }
+                } else {
+                    if WhisperKitEngine.isIntelMac {
+                        Label("Whisper crashes on Intel Macs because of a bug in the WhisperKit library. Choose Automatic or Apple Speech.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    Picker("Model", selection: $modelChoice) {
+                        ForEach(SpeechModelPreset.all) { Text($0.title).tag($0.id) }
+                        Text("Custom…").tag("custom")
+                    }
+                    if let preset = SpeechModelPreset.all.first(where: { $0.id == modelChoice }) {
+                        Text(preset.detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if modelChoice == "custom" {
+                        TextField("Model name", text: $customModel,
+                                  prompt: Text("e.g. openai_whisper-medium.en"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                        Text("Any model name from Argmax's WhisperKit collection on Hugging Face.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack(alignment: .center) {
+                        modelStatus
+                        Spacer()
+                        modelAction
+                    }
                 }
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Speech model")
-                    Text("Burble turns your voice into text right on this Mac. The model downloads once, then works offline, so nothing you say leaves your computer.")
+                    Text(prefs.speechEngine.resolved == .apple
+                         ? "Burble turns your voice into text with Apple's speech recognizer."
+                         : "Burble turns your voice into text right on this Mac. The model downloads once, then works offline, so nothing you say leaves your computer.")
                         .font(.caption)
                         .fontWeight(.regular)
                         .foregroundStyle(.secondary)
-                    if WhisperKitEngine.isIntelMac {
-                        Text("This Mac has an Intel processor, so transcription is slower than on Apple silicon. If it feels sluggish, choose Balanced or Fastest.")
-                            .font(.caption)
-                            .fontWeight(.regular)
-                            .foregroundStyle(.orange)
-                    }
                 }
             }
+            .onChange(of: prefs.speechEngine) { _, _ in controller.loadModel() }
             .onAppear(perform: syncModelChoice)
             .confirmationDialog("Remove the speech model?", isPresented: $confirmRemove) {
                 Button("Remove", role: .destructive) { controller.removeModel() }
