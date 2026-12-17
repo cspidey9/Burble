@@ -122,6 +122,13 @@ final class Preferences {
         static let figmaModel = "figmaModel"
         static let figmaAllowedTools = "figmaAllowedTools"
         static let buildHotkeyEnabled = "buildHotkeyEnabled"
+        static let copilotPath = "copilotPath"
+        static let copilotModel = "copilotModel"
+        static let localServerURL = "localServerURL"
+        static let localServerKey = "localServerKey"
+        static let localServerModel = "localServerModel"
+        static let buildAgent = "buildAgent"
+        static let buildCopilotModel = "buildCopilotModel"
         static let buildHotkeyTrigger = "buildHotkeyTrigger"
         static let buildCustomCombo = "buildCustomCombo"
         static let startSound = "startSound"
@@ -171,6 +178,22 @@ final class Preferences {
     var figmaModel: String { didSet { defaults.set(figmaModel, forKey: Key.figmaModel) } }
     /// Comma-separated Claude Code permission rules, e.g. "mcp__figma-remote".
     var figmaAllowedTools: String { didSet { defaults.set(figmaAllowedTools, forKey: Key.figmaAllowedTools) } }
+    // GitHub Copilot CLI (cleanup, prompt mode and Build).
+    /// Path to `copilot`; empty means "find it automatically".
+    var copilotPath: String { didSet { defaults.set(copilotPath, forKey: Key.copilotPath) } }
+    /// Model for cleanup and prompts, e.g. "claude-haiku-4.5"; empty uses Copilot's default.
+    var copilotModel: String { didSet { defaults.set(copilotModel, forKey: Key.copilotModel) } }
+
+    // Local OpenAI-compatible server, e.g. Kobashi.
+    var localServerURL: String { didSet { defaults.set(localServerURL, forKey: Key.localServerURL) } }
+    var localServerKey: String { didSet { defaults.set(localServerKey, forKey: Key.localServerKey) } }
+    var localServerModel: String { didSet { defaults.set(localServerModel, forKey: Key.localServerModel) } }
+
+    /// Which agent runs Builds.
+    var buildAgent: BuildAgent { didSet { defaults.set(buildAgent.rawValue, forKey: Key.buildAgent) } }
+    /// Copilot model for Builds; empty uses Copilot's default.
+    var buildCopilotModel: String { didSet { defaults.set(buildCopilotModel, forKey: Key.buildCopilotModel) } }
+
     /// A dedicated key for Build. When off, the prompt key asks "Build this in Figma?" instead.
     var buildHotkeyEnabled: Bool { didSet { defaults.set(buildHotkeyEnabled, forKey: Key.buildHotkeyEnabled) } }
     var buildHotkeyTrigger: HotkeyTrigger {
@@ -229,6 +252,13 @@ final class Preferences {
         figmaModel = defaults.string(forKey: Key.figmaModel) ?? "sonnet"
         figmaAllowedTools = defaults.string(forKey: Key.figmaAllowedTools) ?? "mcp__figma-remote"
         buildHotkeyEnabled = defaults.bool(forKey: Key.buildHotkeyEnabled)
+        copilotPath = defaults.string(forKey: Key.copilotPath) ?? ""
+        copilotModel = defaults.string(forKey: Key.copilotModel) ?? ""
+        localServerURL = defaults.string(forKey: Key.localServerURL) ?? OpenAIChat.defaultBaseURL
+        localServerKey = defaults.string(forKey: Key.localServerKey) ?? OpenAIChat.defaultAPIKey
+        localServerModel = defaults.string(forKey: Key.localServerModel) ?? ""
+        buildAgent = defaults.string(forKey: Key.buildAgent).flatMap(BuildAgent.init(rawValue:)) ?? .claudeCode
+        buildCopilotModel = defaults.string(forKey: Key.buildCopilotModel) ?? ""
         // Right Option and Right Command are taken by dictation and prompts, so default to a recorded shortcut.
         buildHotkeyTrigger = defaults.string(forKey: Key.buildHotkeyTrigger)
             .flatMap(HotkeyTrigger.init(rawValue:)) ?? .custom

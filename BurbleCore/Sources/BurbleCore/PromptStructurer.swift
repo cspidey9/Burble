@@ -40,6 +40,19 @@ public struct StructuredPrompt: Codable, Equatable, Sendable {
         case outputFormat = "output_format"
     }
 
+    /// Missing fields count as empty, because models without structured outputs often leave them out.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        context = try c.decodeIfPresent(String.self, forKey: .context) ?? ""
+        materials = try c.decodeIfPresent([Material].self, forKey: .materials) ?? []
+        task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
+        instructions = try c.decodeIfPresent([String].self, forKey: .instructions) ?? []
+        constraints = try c.decodeIfPresent([String].self, forKey: .constraints) ?? []
+        examples = try c.decodeIfPresent([String].self, forKey: .examples) ?? []
+        outputFormat = try c.decodeIfPresent(String.self, forKey: .outputFormat) ?? ""
+    }
+
     public init(role: String = "", context: String = "", materials: [Material] = [], task: String,
                 instructions: [String] = [], constraints: [String] = [], examples: [String] = [],
                 outputFormat: String = "") {
@@ -236,6 +249,14 @@ public struct PromptVariants: Codable, Equatable, Sendable {
         case enhancementSummary = "enhancement_summary"
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        faithful = try c.decode(StructuredPrompt.self, forKey: .faithful)
+        enhanced = try c.decodeIfPresent(StructuredPrompt.self, forKey: .enhanced) ?? faithful
+        enhancementHelps = try c.decodeIfPresent(Bool.self, forKey: .enhancementHelps) ?? false
+        enhancementSummary = try c.decodeIfPresent(String.self, forKey: .enhancementSummary) ?? ""
+    }
+
     public init(faithful: StructuredPrompt, enhanced: StructuredPrompt,
                 enhancementHelps: Bool, enhancementSummary: String) {
         self.faithful = faithful
@@ -311,5 +332,23 @@ extension PromptStructurer {
 
     public static func decodeVariants(_ json: String) throws -> PromptVariants {
         try JSONDecoder().decode(PromptVariants.self, from: Data(json.utf8))
+    }
+
+    // MARK: Models without native structured outputs (Copilot, local servers)
+
+    /// Asks for the reply as one JSON object matching `schema`, nothing else.
+    public static func jsonReplyInstruction(schema: [String: Any]) -> String {
+        let schemaText = (try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys]))
+            .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        return "\n\nReply with only one JSON object that matches this JSON schema, with every field present "
+            + "(use \"\" or [] for empty ones). Write no other text and no code fences.\nSchema: " + schemaText
+    }
+
+    public static func jsonInstructions(preferredSpellings: [String]) -> String {
+        instructions(preferredSpellings: preferredSpellings) + jsonReplyInstruction(schema: jsonSchema())
+    }
+
+    public static func variantsJSONInstructions(preferredSpellings: [String]) -> String {
+        variantsInstructions(preferredSpellings: preferredSpellings) + jsonReplyInstruction(schema: variantsJSONSchema())
     }
 }

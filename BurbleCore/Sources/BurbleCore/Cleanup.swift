@@ -5,6 +5,10 @@ public enum CleanupMode: String, CaseIterable, Codable, Identifiable, Sendable {
     case off
     case local
     case claude
+    /// GitHub's official `copilot` command, using the user's Copilot subscription.
+    case copilotCLI
+    /// Any local server that speaks the OpenAI chat-completions format (e.g. Kobashi).
+    case localServer
 
     public var id: String { rawValue }
 
@@ -13,7 +17,110 @@ public enum CleanupMode: String, CaseIterable, Codable, Identifiable, Sendable {
         case .off: return "Off (raw transcript)"
         case .local: return "On-device (Apple Intelligence)"
         case .claude: return "Claude API"
+        case .copilotCLI: return "GitHub Copilot CLI"
+        case .localServer: return "Local server (OpenAI-compatible)"
         }
+    }
+
+    /// Short name for timings, e.g. "Copilot CLI · AI 3.2 s".
+    public var shortName: String {
+        switch self {
+        case .off: return "Off"
+        case .local: return "On-device"
+        case .claude: return "Claude"
+        case .copilotCLI: return "Copilot CLI"
+        case .localServer: return "Local server"
+        }
+    }
+}
+
+/// Request building and response parsing for OpenAI-compatible servers
+/// (`POST {base}/chat/completions`, `GET {base}/models`), e.g. Kobashi.
+public enum OpenAIChat {
+    public static let defaultBaseURL = "http://127.0.0.1:18925/v1"
+    public static let defaultAPIKey = "PROXY_MANAGED"
+
+    public enum ParseError: Error, Equatable, LocalizedError {
+        case noText
+        case api(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .noText: return "The server returned no text."
+            case let .api(message): return message
+            }
+        }
+    }
+
+    /// `{base}/path`, tolerating a trailing slash on the base URL.
+    public static func url(base: String, path: String) -> URL? {
+        var trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        return URL(string: trimmed + "/" + path)
+    }
+
+    public static func requestBody(model: String, system: String, user: String, maxTokens: Int = 4096) throws -> Data {
+        var body: [String: Any] = [
+            "messages": [
+                ["role": "system", "content": system],
+                ["role": "user", "content": user],
+            ],
+            "max_tokens": maxTokens,
+            "stream": false,
+        ]
+        if !model.isEmpty { body["model"] = model }
+        return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+    }
+
+    /// The first choice's message text.
+    public static func parseText(from data: Data) throws -> String {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw ParseError.noText }
+        if let message = errorMessage(fromJSON: json) { throw ParseError.api(message) }
+        let choices = json["choices"] as? [[String: Any]] ?? []
+        let message = choices.first?["message"] as? [String: Any]
+        let text: String
+        if let content = message?["content"] as? String {
+            text = content
+        } else if let parts = message?["content"] as? [[String: Any]] {
+            text = parts.compactMap { $0["text"] as? String }.joined()
+        } else {
+            text = ""
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ParseError.noText }
+        return text
+    }
+
+    public static func errorMessage(from data: Data) -> String? {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return errorMessage(fromJSON: json)
+    }
+
+    private static func errorMessage(fromJSON json: [String: Any]) -> String? {
+        if let error = json["error"] as? [String: Any] { return error["message"] as? String ?? "Unknown server error" }
+        if let error = json["error"] as? String { return error }
+        return nil
+    }
+
+    /// Model IDs from `GET /models` (`{"data":[{"id":…}]}`), sorted.
+    public static func parseModels(from data: Data) -> [String] {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
+        let entries = json["data"] as? [[String: Any]] ?? json["models"] as? [[String: Any]] ?? []
+        return entries.compactMap { $0["id"] as? String }.sorted()
+    }
+}
+
+/// Arguments for GitHub's `copilot` command used as a plain text model.
+public enum CopilotCLI {
+    /// One prompt, answer only, no tools: shell commands and file writes are denied outright.
+    public static func textArguments(prompt: String, model: String) -> [String] {
+        var args = ["-p", prompt, "-s", "--deny-tool", "shell", "--deny-tool", "write"]
+        if !model.isEmpty { args += ["--model", model] }
+        return args
+    }
+
+    /// Copilot CLI has no separate system prompt in one-shot mode, so instructions lead the prompt.
+    public static func combinedPrompt(system: String, user: String) -> String {
+        system + "\n\n---\n\n" + user
     }
 }
 

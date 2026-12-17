@@ -28,6 +28,30 @@ public struct FigmaLink: Equatable, Sendable {
     }
 }
 
+/// Which command-line agent runs a Build.
+public enum BuildAgent: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// Claude Code (`claude`), on the user's Claude plan.
+    case claudeCode
+    /// GitHub Copilot CLI (`copilot`), on the user's Copilot subscription.
+    case copilotCLI
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .claudeCode: return "Claude Code"
+        case .copilotCLI: return "GitHub Copilot CLI"
+        }
+    }
+
+    public var executableName: String {
+        switch self {
+        case .claudeCode: return "claude"
+        case .copilotCLI: return "copilot"
+        }
+    }
+}
+
 /// Figma MCP tools that only read, and tools that change files.
 public enum FigmaTools {
     public static let readOnly = ["create_session", "get_metadata", "get_screenshot", "get_design_context",
@@ -36,6 +60,16 @@ public enum FigmaTools {
     public static let writing = ["use_figma", "generate_figma_design", "create_new_file", "upload_assets",
                                  "send_code_to_figma", "html_to_figma", "add_code_connect_map", "create_branch",
                                  "send_code_connect_mappings", "generate_diagram"]
+
+    /// MCP server names from Claude-style rules: ["mcp__figma-remote", "mcp__fluentui"] → ["figma-remote", "fluentui"].
+    public static func serverNames(in allowedTools: [String]) -> [String] {
+        allowedTools.compactMap { rule in
+            let trimmed = rule.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return nil }
+            let name = trimmed.hasPrefix("mcp__") ? String(trimmed.dropFirst(5)) : trimmed
+            return name.components(separatedBy: "__").first
+        }
+    }
 
     /// The Figma MCP server's name, taken from the allowed-tool rules ("mcp__figma-remote" → "figma-remote").
     public static func serverName(in allowedTools: [String]) -> String {
@@ -103,6 +137,20 @@ public struct FigmaPreflight: Equatable, Sendable {
         if !model.isEmpty { args += ["--model", model] }
         return args
     }
+
+    /// Arguments for GitHub Copilot CLI: only Figma's reading tools are allowed; editing tools,
+    /// shell commands and file writes are denied. The answer is a JSON object in the reply.
+    public var copilotArguments: [String] {
+        let server = FigmaTools.serverName(in: allowedTools)
+        let prompt = systemPrompt + PromptStructurer.jsonReplyInstruction(schema: Self.jsonSchema())
+            + "\n\nRequest to plan (do not build it yet):\n" + self.prompt
+        var args = ["-p", prompt, "-s"]
+        for tool in FigmaTools.readOnly { args += ["--allow-tool", "\(server)(\(tool))"] }
+        for tool in FigmaTools.writing { args += ["--deny-tool", "\(server)(\(tool))"] }
+        args += ["--deny-tool", "shell", "--deny-tool", "write"]
+        if !model.isEmpty { args += ["--model", model] }
+        return args
+    }
 }
 
 public struct FigmaPreflightResult: Equatable, Sendable {
@@ -130,6 +178,17 @@ public struct FigmaPreflightResult: Equatable, Sendable {
             case .missingResult: return "Claude Code didn't report what is selected."
             }
         }
+    }
+
+    /// Parses a plain-text reply that contains the JSON object (Copilot CLI).
+    public static func parse(text: String) throws -> FigmaPreflightResult {
+        guard let output = JSONExtractor.firstObject(in: text), let type = output["node_type"] as? String else {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw trimmed.isEmpty ? ParseError.missingResult : ParseError.failed(String(trimmed.prefix(200)))
+        }
+        return FigmaPreflightResult(nodeType: type,
+                                    nodeName: output["node_name"] as? String ?? "",
+                                    plan: output["plan"] as? String ?? "")
     }
 
     /// Parses `claude -p --output-format json --json-schema …` output.
@@ -214,6 +273,17 @@ public struct FigmaBuildPlan: Equatable, Sendable {
         return args
     }
 
+    /// Arguments for GitHub Copilot CLI: the build instructions lead the prompt, the MCP servers from
+    /// the allowed rules may be used, shell commands and file writes are denied, progress as JSON lines.
+    public var copilotArguments: [String] {
+        let prompt = systemPrompt + "\n\nThe user's request:\n" + self.prompt
+        var args = ["-p", prompt, "--output-format", "json"]
+        for server in FigmaTools.serverNames(in: allowedTools) { args += ["--allow-tool", server] }
+        args += ["--deny-tool", "shell", "--deny-tool", "write"]
+        if !model.isEmpty { args += ["--model", model] }
+        return args
+    }
+
     /// The environment for `claude`: API keys removed so usage goes to the user's
     /// Claude subscription (Max plan) instead of API billing; common tool folders
     /// added to PATH because apps launched from Finder get a minimal one.
@@ -267,7 +337,11 @@ public enum ClaudeStreamEvent: Equatable, Sendable {
 
     /// "mcp__figma-remote__use_figma" → "Editing the canvas".
     public static func label(forTool name: String) -> String {
-        let short = name.components(separatedBy: "__").last ?? name
+        var short = name.components(separatedBy: "__").last ?? name
+        // Copilot CLI may name MCP tools "server-tool" or "server/tool": keep the known tool part.
+        if let known = (FigmaTools.readOnly + FigmaTools.writing).first(where: { short.hasSuffix($0) }) {
+            short = known
+        }
         switch short {
         case "use_figma": return "Editing the canvas"
         case "get_screenshot": return "Checking the result"
@@ -279,5 +353,55 @@ public enum ClaudeStreamEvent: Equatable, Sendable {
         case "upload_assets": return "Uploading images"
         default: return short.replacingOccurrences(of: "_", with: " ").capitalized
         }
+    }
+}
+
+/// One line of `copilot -p --output-format json` (JSON Lines). Copilot's event format isn't
+/// documented in detail, so this looks for tool calls and assistant text by shape and ignores
+/// anything it doesn't recognize; the build still finishes on the process exit code.
+public enum CopilotStreamEvent {
+    public static func parse(_ line: String) -> [ClaudeStreamEvent] {
+        guard let data = line.data(using: .utf8),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
+        let payload = (json["data"] as? [String: Any]) ?? json
+        let type = ((json["type"] ?? json["event"]) as? String ?? "").lowercased()
+
+        if type.contains("tool"), !type.contains("result"), !type.contains("complete"), !type.contains("end") {
+            if let name = toolName(in: payload) ?? toolName(in: json) {
+                return [.toolUse(name: name, label: ClaudeStreamEvent.label(forTool: name))]
+            }
+        }
+        if type.contains("message") || type.contains("assistant") || type.contains("response") {
+            let role = (payload["role"] as? String ?? "assistant").lowercased()
+            if role == "assistant", let text = text(in: payload), !text.isEmpty {
+                return [.text(text)]
+            }
+        }
+        if type.contains("result") || type.contains("done") || type.contains("finished"), !type.contains("tool") {
+            let failed = (payload["is_error"] as? Bool) == true || (payload["error"] != nil)
+            return [.result(success: !failed, text: text(in: payload) ?? "", turns: nil)]
+        }
+        return []
+    }
+
+    private static func toolName(in dict: [String: Any]) -> String? {
+        for key in ["toolName", "tool_name", "name"] {
+            if let name = dict[key] as? String, !name.isEmpty { return name }
+        }
+        if let tool = dict["tool"] as? [String: Any], let name = tool["name"] as? String { return name }
+        if let tool = dict["tool"] as? String { return tool }
+        return nil
+    }
+
+    private static func text(in dict: [String: Any]) -> String? {
+        for key in ["content", "text", "message", "result"] {
+            if let value = dict[key] as? String {
+                return value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        if let parts = dict["content"] as? [[String: Any]] {
+            return parts.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
     }
 }

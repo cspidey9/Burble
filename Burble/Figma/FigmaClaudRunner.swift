@@ -18,24 +18,19 @@ final class FigmaClaudRunner {
     private var lastText = ""
     private var result: (success: Bool, text: String)?
     private var stopRequested = false
+    private var agent: BuildAgent = .claudeCode
     private var preflightProcess: Process?
 
     var isRunning: Bool { process?.isRunning == true }
 
     /// The `claude` executable: the user's setting if valid, otherwise the usual install locations.
     static func findClaude(preferred: String) -> String? {
-        let home = NSHomeDirectory()
-        let expanded = preferred.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "~", with: home)
-        let candidates = [expanded,
-                          "\(home)/.local/bin/claude",
-                          "/opt/homebrew/bin/claude",
-                          "/usr/local/bin/claude",
-                          "\(home)/.claude/local/claude"]
-        return candidates.first { !$0.isEmpty && FileManager.default.isExecutableFile(atPath: $0) }
+        ExecutableLocator.find("claude", preferred: preferred)
     }
 
-    func start(plan: FigmaBuildPlan, claudePath: String) throws {
+    func start(plan: FigmaBuildPlan, agent: BuildAgent, executable: String) throws {
         guard !isRunning else { return }
+        self.agent = agent
         buffer = Data()
         errorOutput = Data()
         steps = 0
@@ -45,8 +40,8 @@ final class FigmaClaudRunner {
 
         let folder = try Self.workFolder()
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: claudePath)
-        process.arguments = plan.arguments
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = agent == .claudeCode ? plan.arguments : plan.copilotArguments
         process.environment = FigmaBuildPlan.environment(from: ProcessInfo.processInfo.environment,
                                                          home: NSHomeDirectory())
         process.currentDirectoryURL = folder
@@ -73,7 +68,7 @@ final class FigmaClaudRunner {
 
         try process.run()
         self.process = process
-        onProgress?("Starting Claude Code", 0)
+        onProgress?("Starting \(agent.label)", 0)
     }
 
     /// An empty folder to run in, so no project's CLAUDE.md or settings change the run.
@@ -86,7 +81,20 @@ final class FigmaClaudRunner {
 
     /// Step 1, read only: asks Claude Code what is selected and for a plan. Figma's editing
     /// tools are denied for this run, so it can't change the file.
-    func preflight(_ check: FigmaPreflight, claudePath: String) async throws -> FigmaPreflightResult {
+    func preflight(_ check: FigmaPreflight, agent: BuildAgent, executable: String) async throws -> FigmaPreflightResult {
+        if agent == .copilotCLI {
+            // Copilot CLI: run to completion, then read the JSON object from its reply.
+            let output = try await ProcessRunner.run(executable: executable, arguments: check.copilotArguments,
+                                                     timeout: 180, onStart: { [weak self] process in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.preflightProcess = process } }
+            })
+            if output.wasSignaled { throw CancellationError() }
+            guard output.status == 0 else {
+                throw FigmaPreflightResult.ParseError.failed("Copilot CLI: " + output.errorSummary)
+            }
+            return try FigmaPreflightResult.parse(text: output.stdout)
+        }
+        let claudePath = executable
         let folder = try Self.workFolder()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: claudePath)
@@ -148,7 +156,8 @@ final class FigmaClaudRunner {
     }
 
     private func handle(line: String) {
-        for event in ClaudeStreamEvent.parse(line) {
+        let events = agent == .claudeCode ? ClaudeStreamEvent.parse(line) : CopilotStreamEvent.parse(line)
+        for event in events {
             switch event {
             case let .toolUse(_, label):
                 steps += 1
@@ -172,11 +181,14 @@ final class FigmaClaudRunner {
             onFinish?(false, "Stopped.")
         } else if let result {
             onFinish?(result.success, result.text.isEmpty ? lastText : result.text)
+        } else if agent == .copilotCLI, status == 0 {
+            // Copilot's event format isn't fully documented; a clean exit means the build finished.
+            onFinish?(true, lastText.isEmpty ? "Build finished." : lastText)
         } else {
             let stderr = String(decoding: errorOutput, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let tail = stderr.split(separator: "\n").suffix(3).joined(separator: " ")
-            onFinish?(false, tail.isEmpty ? "Claude Code exited with status \(status)." : tail)
+            onFinish?(false, tail.isEmpty ? "\(agent.label) exited with status \(status)." : tail)
         }
     }
 }

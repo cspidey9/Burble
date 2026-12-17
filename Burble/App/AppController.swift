@@ -73,6 +73,8 @@ final class AppController {
         var aiSeconds: Double?
         /// "Faithful" or "Enhanced" when prompt mode offered a choice.
         var pick: String?
+        /// Which AI did the cleanup or prompt writing, e.g. "Copilot CLI".
+        var providerName: String?
         /// Whether the text around the cursor could be read (dictation only).
         var surroundingText: String?
 
@@ -93,7 +95,8 @@ final class AppController {
         /// e.g. "Speech-to-text 0.8 s · AI 1.9 s"
         var timing: String? {
             let parts = [transcribeSeconds.map { String(format: "Speech-to-text %.1f s", $0) },
-                         aiSeconds.map { String(format: "AI %.1f s", $0) }].compactMap { $0 }
+                         aiSeconds.map { (providerName.map { "\($0) · " } ?? "") + String(format: "AI %.1f s", $0) }]
+                .compactMap { $0 }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
     }
@@ -594,12 +597,13 @@ final class AppController {
                 guard !text.isEmpty else { return }
 
                 if mode != .dictation {
-                    if let claude = provider as? ClaudeCleanup {
-                        // Claude: Faithful and Enhanced in one call; offer a choice when Enhanced helps.
+                    if let provider, provider.supportsEnhanced {
+                        // Faithful and Enhanced in one request; offer a choice when Enhanced helps.
                         self.statusModel.phase = .cleaning
                         let aiStart = Date()
-                        let offer = await self.promptOffer(text, with: claude, vocabulary: vocabulary)
+                        let offer = await self.promptOffer(text, with: provider, vocabulary: vocabulary)
                         attempt.aiSeconds = Date().timeIntervalSince(aiStart)
+                        attempt.providerName = provider.displayName
                         guard isCurrent else { return }
                         if let offer {
                             if let enhanced = offer.enhancedXML {
@@ -630,6 +634,7 @@ final class AppController {
                             attempt.notice = "Prompt failed, pasted words"
                         }
                         attempt.aiSeconds = Date().timeIntervalSince(aiStart)
+                        attempt.providerName = provider.displayName
                         guard isCurrent else { return }
                     } else {
                         attempt.notice = "Prompt mode needs AI setup"
@@ -641,6 +646,7 @@ final class AppController {
                         let aiStart = Date()
                         text = await self.clean(text, with: provider, vocabulary: vocabulary)
                         attempt.aiSeconds = Date().timeIntervalSince(aiStart)
+                        attempt.providerName = provider.displayName
                         guard isCurrent else { return }
                     }
                     // Fit the text to where it's going: lowercase mid-sentence, no stray period, spaces.
@@ -735,60 +741,90 @@ final class AppController {
         }
     }
 
-    private func makeCleanupProvider() -> CleanupProvider? {
-        switch preferences.cleanupMode {
+    /// Builds the provider for a mode, or explains why it can't be used right now.
+    private func provider(for mode: CleanupMode) -> (provider: CleanupProvider?, problem: String?) {
+        switch mode {
         case .off:
-            cleanupNotice = nil
-            return nil
+            return (nil, nil)
         case .local:
             guard AppleFoundationCleanup.isAvailable else {
-                cleanupNotice = AppleFoundationCleanup.unavailableReason
-                return nil
+                return (nil, AppleFoundationCleanup.unavailableReason ?? "Apple's on-device model is unavailable.")
             }
-            cleanupNotice = nil
-            return AppleFoundationCleanup()
+            return (AppleFoundationCleanup(), nil)
         case .claude:
             guard let key = KeychainStore.anthropicAPIKey, !key.isEmpty else {
-                cleanupNotice = "Add your Anthropic API key to use Claude cleanup."
-                return nil
+                return (nil, "No Anthropic API key is saved (Settings › AI Cleanup › Claude).")
             }
-            cleanupNotice = nil
-            return ClaudeCleanup(apiKey: key, model: preferences.claudeModel)
+            return (ClaudeCleanup(apiKey: key, model: preferences.claudeModel), nil)
+        case .copilotCLI:
+            guard let copilot = ExecutableLocator.find("copilot", preferred: preferences.copilotPath) else {
+                return (nil, "GitHub Copilot CLI wasn't found. Install it with “brew install --cask copilot-cli”, then run “copilot login”.")
+            }
+            return (CopilotCLIProvider(executable: copilot, model: preferences.copilotModel), nil)
+        case .localServer:
+            return (OpenAICompatibleProvider(baseURL: preferences.localServerURL, apiKey: preferences.localServerKey,
+                                             model: preferences.localServerModel), nil)
         }
     }
 
-    /// The chosen prompt writer, or the other one if the chosen one isn't set up.
+    private func makeCleanupProvider() -> CleanupProvider? {
+        let (provider, problem) = provider(for: preferences.cleanupMode)
+        cleanupNotice = problem
+        return provider
+    }
+
+    /// The chosen prompt writer, or another one that's set up if the chosen one isn't.
     private func makePromptProvider() -> CleanupProvider? {
-        let claudeKey = KeychainStore.anthropicAPIKey.flatMap { $0.isEmpty ? nil : $0 }
-        let claude = claudeKey.map { ClaudeCleanup(apiKey: $0, model: preferences.claudeModel) }
-        let local: AppleFoundationCleanup? = AppleFoundationCleanup.isAvailable ? AppleFoundationCleanup() : nil
-        let claudeMissing = "No Anthropic API key is saved (Settings › AI Cleanup › Claude)."
-        let localMissing = AppleFoundationCleanup.unavailableReason ?? "Apple's on-device model is unavailable."
+        let chosen: CleanupMode = preferences.promptEngine == .off ? .claude : preferences.promptEngine
+        let (provider, problem) = provider(for: chosen)
+        if let provider {
+            promptNotice = nil
+            return provider
+        }
+        for fallback in [CleanupMode.claude, .copilotCLI, .local] where fallback != chosen {
+            if let other = self.provider(for: fallback).provider {
+                promptNotice = (problem ?? "") + " Used \(fallback.shortName) instead."
+                return other
+            }
+        }
+        promptNotice = "Prompt mode has no AI to use. " + (problem ?? "")
+        return nil
+    }
 
-        switch preferences.promptEngine {
-        case .off, .claude:
-            if let claude { promptNotice = nil; return claude }
-            if let local { promptNotice = claudeMissing + " Used the on-device model instead."; return local }
-            promptNotice = "Prompt mode has no AI to use. " + claudeMissing + " " + localMissing
-            return nil
-        case .local:
-            if let local { promptNotice = nil; return local }
-            if let claude { promptNotice = localMissing + " Used Claude instead."; return claude }
-            promptNotice = "Prompt mode has no AI to use. " + localMissing + " " + claudeMissing
-            return nil
+    /// Runs a short sample cleanup with a provider and reports the result and how long it took.
+    func testProvider(_ mode: CleanupMode) async -> String {
+        let (provider, problem) = provider(for: mode)
+        guard let provider else { return "⚠︎ " + (problem ?? "Not available.") }
+        let sample = "um so this is uh a quick test of the cleanup no wait of the speed test"
+        let start = Date()
+        do {
+            let output = try await withTimeout(seconds: provider.cleanupTimeout + 10) {
+                try await provider.clean(sample, preferredSpellings: [])
+            }
+            let seconds = Date().timeIntervalSince(start)
+            let cleaned = CleanupPrompt.sanitize(output: output, original: sample)
+            return String(format: "✓ %.1f s · ", seconds) + "“" + String(cleaned.prefix(70)) + "”"
+        } catch {
+            return "⚠︎ " + error.localizedDescription
         }
     }
 
-    /// Asks Claude for Faithful and Enhanced versions. Returns nil on failure,
+    /// Model IDs offered by the local server.
+    func fetchLocalServerModels() async throws -> [String] {
+        try await OpenAICompatibleProvider.fetchModels(baseURL: preferences.localServerURL,
+                                                       apiKey: preferences.localServerKey)
+    }
+
+    /// Asks for Faithful and Enhanced versions. Returns nil on failure,
     /// so the caller can paste the plain words instead.
-    private func promptOffer(_ text: String, with claude: ClaudeCleanup, vocabulary: Vocabulary) async -> PromptVariants.Offer? {
+    private func promptOffer(_ text: String, with provider: CleanupProvider, vocabulary: Vocabulary) async -> PromptVariants.Offer? {
         let spellings = vocabulary.preferredSpellings
         do {
-            let variants = try await withTimeout(seconds: 25) {
-                try await claude.promptVariants(from: text, preferredSpellings: spellings)
+            let variants = try await withTimeout(seconds: provider.promptTimeout) {
+                try await provider.promptVariants(from: text, preferredSpellings: spellings)
             }
             guard let offer = variants.offer(for: text) else {
-                promptNotice = "Claude's prompt didn't match what you said, so your words were pasted as is."
+                promptNotice = "\(provider.displayName)'s prompt didn't match what you said, so your words were pasted as is."
                 return nil
             }
             return offer
@@ -844,10 +880,15 @@ final class AppController {
     /// Burble never picks a location itself and never writes without that approval.
     private func runFigmaFlow(prompt: String, generation: Int) async -> FigmaFlowResult {
         func isCurrent() -> Bool { pipelineGeneration == generation }
-        guard let claude = FigmaClaudRunner.findClaude(preferred: preferences.claudePath) else {
-            lastFigmaResult = "⚠︎ Claude Code wasn't found. Set its location in Settings › Build."
-            return .failed("Claude Code not found")
+        let agent = preferences.buildAgent
+        let agentPath = agent == .claudeCode
+            ? FigmaClaudRunner.findClaude(preferred: preferences.claudePath)
+            : ExecutableLocator.find("copilot", preferred: preferences.copilotPath)
+        guard let agentPath else {
+            lastFigmaResult = "⚠︎ \(agent.label) wasn't found. Set its location in Settings › Build › Setup."
+            return .failed("\(agent.label) not found")
         }
+        let model = agent == .claudeCode ? preferences.figmaModel : preferences.buildCopilotModel
         let tools = preferences.figmaAllowedTools.split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
 
@@ -875,8 +916,8 @@ final class AppController {
             let check: FigmaPreflightResult
             do {
                 check = try await figmaRunner.preflight(
-                    FigmaPreflight(prompt: prompt, link: link, model: preferences.figmaModel, allowedTools: tools),
-                    claudePath: claude)
+                    FigmaPreflight(prompt: prompt, link: link, model: model, allowedTools: tools),
+                    agent: agent, executable: agentPath)
             } catch {
                 guard isCurrent(), !(error is CancellationError) else { return .cancelled }
                 let decision = await askFigma(.figmaWarning(title: "Couldn't check the selection",
@@ -900,23 +941,23 @@ final class AppController {
             case .run:
                 guard isCurrent() else { return .cancelled }
                 let plan = FigmaBuildPlan(prompt: prompt, link: link, frameName: check.nodeName,
-                                          approvedPlan: check.plan, model: preferences.figmaModel,
+                                          approvedPlan: check.plan, model: model,
                                           allowedTools: tools)
                 do {
-                    try figmaRunner.start(plan: plan, claudePath: claude)
+                    try figmaRunner.start(plan: plan, agent: agent, executable: agentPath)
                     buildBarHidden = false
                     let record = BuildRecord(frameName: check.nodeName, fileKey: link.fileKey, nodeID: link.nodeID,
                                              url: link.url, prompt: prompt, plan: check.plan,
-                                             model: preferences.figmaModel.isEmpty ? "default" : preferences.figmaModel)
+                                             model: agent.label + " · " + (model.isEmpty ? "default model" : model))
                     currentBuildID = record.id
                     buildHistory.upsert(record)
-                    figmaBuild = FigmaBuildStatus(step: "Starting Claude Code", steps: 0, startedAt: record.startedAt,
+                    figmaBuild = FigmaBuildStatus(step: "Starting \(agent.label)", steps: 0, startedAt: record.startedAt,
                                                   frameName: check.nodeName)
                     lastFigmaResult = nil
                     return .started
                 } catch {
-                    lastFigmaResult = "⚠︎ Couldn't start Claude Code: \(error.localizedDescription)"
-                    return .failed("Couldn't start Claude Code")
+                    lastFigmaResult = "⚠︎ Couldn't start \(agent.label): \(error.localizedDescription)"
+                    return .failed("Couldn't start \(agent.label)")
                 }
             case .paste:
                 return .paste
@@ -1034,7 +1075,7 @@ final class AppController {
     private func structurePrompt(_ text: String, with provider: CleanupProvider, vocabulary: Vocabulary) async -> String? {
         let spellings = vocabulary.preferredSpellings
         do {
-            let parts = try await withTimeout(seconds: 25) {
+            let parts = try await withTimeout(seconds: provider.promptTimeout) {
                 try await provider.structuredPrompt(from: text, preferredSpellings: spellings)
             }
             let grounded = parts.groundedIn(transcript: text)
@@ -1059,7 +1100,7 @@ final class AppController {
     private func clean(_ text: String, with provider: CleanupProvider, vocabulary: Vocabulary) async -> String {
         let spellings = vocabulary.preferredSpellings
         do {
-            let output = try await withTimeout(seconds: 6) {
+            let output = try await withTimeout(seconds: provider.cleanupTimeout) {
                 try await provider.clean(text, preferredSpellings: spellings)
             }
             return CleanupPrompt.sanitize(output: output, original: text)

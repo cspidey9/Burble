@@ -8,9 +8,37 @@ protocol CleanupProvider: Sendable {
     func complete(system: String, user: String, effort: String) async throws -> String
     /// Fills in the parts of a structured prompt from a dictated request.
     func structuredPrompt(from transcript: String, preferredSpellings: [String]) async throws -> StructuredPrompt
+    /// Faithful and Enhanced versions of the prompt in one request.
+    func promptVariants(from transcript: String, preferredSpellings: [String]) async throws -> PromptVariants
+    /// Whether prompt mode offers Faithful vs. Enhanced with this provider.
+    var supportsEnhanced: Bool { get }
+    /// Short name for timings, e.g. "Copilot CLI".
+    var displayName: String { get }
+    /// Time limits; command-line providers need longer because they start a process each time.
+    var cleanupTimeout: Double { get }
+    var promptTimeout: Double { get }
 }
 
 extension CleanupProvider {
+    var supportsEnhanced: Bool { false }
+    var cleanupTimeout: Double { 6 }
+    var promptTimeout: Double { 25 }
+
+    /// For models without native structured outputs: ask for JSON in the reply and extract it.
+    func structuredPrompt(from transcript: String, preferredSpellings: [String]) async throws -> StructuredPrompt {
+        let reply = try await complete(system: PromptStructurer.jsonInstructions(preferredSpellings: preferredSpellings),
+                                       user: PromptStructurer.userMessage(for: transcript),
+                                       effort: "medium")
+        return try JSONExtractor.decode(StructuredPrompt.self, from: reply)
+    }
+
+    func promptVariants(from transcript: String, preferredSpellings: [String]) async throws -> PromptVariants {
+        let reply = try await complete(system: PromptStructurer.variantsJSONInstructions(preferredSpellings: preferredSpellings),
+                                       user: PromptStructurer.userMessage(for: transcript),
+                                       effort: "medium")
+        return try JSONExtractor.decode(PromptVariants.self, from: reply)
+    }
+
     func clean(_ text: String, preferredSpellings: [String]) async throws -> String {
         try await complete(system: CleanupPrompt.instructions(preferredSpellings: preferredSpellings),
                            user: CleanupPrompt.userMessage(for: text),
@@ -21,6 +49,8 @@ extension CleanupProvider {
 /// Apple's on-device model (macOS 26, requires Apple Intelligence to be turned on).
 /// Private and free; nothing leaves the Mac.
 struct AppleFoundationCleanup: CleanupProvider {
+    var displayName: String { "On-device" }
+
     static var isAvailable: Bool {
         // Apple Intelligence needs Apple silicon; don't touch the framework on Intel Macs.
         guard !WhisperKitEngine.isIntelMac else { return false }
@@ -99,6 +129,9 @@ struct ClaudeCleanup: CleanupProvider {
     let apiKey: String
     let model: String
 
+    var displayName: String { "Claude" }
+    var supportsEnhanced: Bool { true }
+
     enum ClaudeError: LocalizedError {
         case http(Int, String?)
         var errorDescription: String? {
@@ -151,5 +184,91 @@ struct ClaudeCleanup: CleanupProvider {
             throw ClaudeError.http(status, ClaudeMessages.errorMessage(from: data))
         }
         return try ClaudeMessages.parseText(from: data)
+    }
+}
+
+/// GitHub Copilot CLI (`copilot -p`), using the user's Copilot subscription.
+/// Runs with no tools: shell commands and file writes are denied.
+struct CopilotCLIProvider: CleanupProvider {
+    let executable: String
+    let model: String
+
+    var displayName: String { "Copilot CLI" }
+    var supportsEnhanced: Bool { true }
+    var cleanupTimeout: Double { 20 }
+    var promptTimeout: Double { 45 }
+
+    enum CopilotError: LocalizedError {
+        case failed(String)
+        case empty
+
+        var errorDescription: String? {
+            switch self {
+            case let .failed(message): return "Copilot CLI: \(message)"
+            case .empty: return "Copilot CLI returned nothing."
+            }
+        }
+    }
+
+    func complete(system: String, user: String, effort: String) async throws -> String {
+        let output = try await ProcessRunner.run(
+            executable: executable,
+            arguments: CopilotCLI.textArguments(prompt: CopilotCLI.combinedPrompt(system: system, user: user), model: model),
+            timeout: 60)
+        guard output.status == 0 else { throw CopilotError.failed(output.errorSummary) }
+        let text = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw CopilotError.empty }
+        return text
+    }
+}
+
+/// Any local server that speaks the OpenAI chat-completions format, e.g. Kobashi
+/// (http://127.0.0.1:18925/v1 with key PROXY_MANAGED) backed by a Copilot subscription.
+struct OpenAICompatibleProvider: CleanupProvider {
+    let baseURL: String
+    let apiKey: String
+    let model: String
+
+    var displayName: String { "Local server" }
+    var supportsEnhanced: Bool { true }
+    var cleanupTimeout: Double { 10 }
+    var promptTimeout: Double { 30 }
+
+    enum ServerError: LocalizedError {
+        case badURL
+        case http(Int, String?)
+
+        var errorDescription: String? {
+            switch self {
+            case .badURL: return "The local server address isn't a valid URL."
+            case let .http(code, message): return "Local server error \(code): \(message ?? "no details")"
+            }
+        }
+    }
+
+    func complete(system: String, user: String, effort: String) async throws -> String {
+        guard let url = OpenAIChat.url(base: baseURL, path: "chat/completions") else { throw ServerError.badURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "authorization") }
+        request.httpBody = try OpenAIChat.requestBody(model: model, system: system, user: user)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw ServerError.http(status, OpenAIChat.errorMessage(from: data)) }
+        return try OpenAIChat.parseText(from: data)
+    }
+
+    /// Model IDs the server offers (`GET /models`).
+    static func fetchModels(baseURL: String, apiKey: String) async throws -> [String] {
+        guard let url = OpenAIChat.url(base: baseURL, path: "models") else { throw ServerError.badURL }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "authorization") }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw ServerError.http(status, OpenAIChat.errorMessage(from: data)) }
+        return OpenAIChat.parseModels(from: data)
     }
 }

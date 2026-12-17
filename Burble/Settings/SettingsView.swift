@@ -402,20 +402,35 @@ private struct CleanupSettings: View {
     @Environment(AppController.self) private var controller
     @State private var apiKeyDraft = ""
     @State private var hasSavedKey = KeychainStore.anthropicAPIKey != nil
+    @State private var serverModels: [String] = []
+    @State private var serverModelsError: String?
+
+    private var promptChoices: [CleanupMode] { CleanupMode.allCases.filter { $0 != .off } }
 
     var body: some View {
         @Bindable var prefs = controller.preferences
+        let uses: (CleanupMode) -> Bool = { prefs.cleanupMode == $0 || prefs.promptEngine == $0 }
         Form {
             Section {
                 Picker("Cleanup", selection: $prefs.cleanupMode) {
                     ForEach(CleanupMode.allCases) { Text($0.label).tag($0) }
                 }
-                .pickerStyle(.radioGroup)
-                Text("Removes filler words, fixes punctuation and applies self-corrections (“3, no wait, 4pm” → “4 p.m.”). If cleanup fails or takes over 6 seconds, the raw transcript is pasted instead.")
+                Picker("Prompt mode", selection: $prefs.promptEngine) {
+                    ForEach(promptChoices) { Text($0.label).tag($0) }
+                }
+                Text("Cleanup removes filler words, fixes punctuation and applies self-corrections (“3, no wait, 4pm” → “4 p.m.”). Prompt mode turns what you say into a structured prompt. If the AI fails or is too slow, your plain words are pasted instead. Compare speeds with each provider's Test speed button, or check “AI x.x s” under Last dictation in the menu.")
                     .font(.caption).foregroundStyle(.secondary)
+                if let notice = controller.cleanupNotice {
+                    Label(notice, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                }
+                if let notice = controller.promptNotice {
+                    Label(notice, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Which AI to use")
             }
 
-            if prefs.cleanupMode == .local {
+            if uses(.local) {
                 Section("On-device") {
                     if let reason = AppleFoundationCleanup.unavailableReason {
                         Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -423,11 +438,12 @@ private struct CleanupSettings: View {
                         Label("Apple's on-device model is ready. Nothing leaves your Mac.", systemImage: "checkmark.circle")
                             .foregroundStyle(.green)
                     }
+                    TestSpeedRow(mode: .local)
                 }
             }
 
-            if prefs.cleanupMode == .claude || prefs.promptEngine == .claude {
-                Section("Claude") {
+            if uses(.claude) {
+                Section("Claude API") {
                     Picker("Model", selection: $prefs.claudeModel) {
                         ForEach(ClaudeMessages.availableModels, id: \.self) { Text($0).tag($0) }
                     }
@@ -446,30 +462,58 @@ private struct CleanupSettings: View {
                             }
                         }
                     }
+                    TestSpeedRow(mode: .claude)
                     Text("Only the transcript text is sent to Anthropic, never audio. Haiku is the fastest choice.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
 
-            if let notice = controller.cleanupNotice {
-                Section {
-                    Label(notice, systemImage: "info.circle").foregroundStyle(.secondary)
+            if uses(.copilotCLI) {
+                Section("GitHub Copilot CLI") {
+                    let found = ExecutableLocator.find("copilot", preferred: prefs.copilotPath)
+                    LabeledContent("Status") {
+                        if let found {
+                            Label("Found at \(found)", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        } else {
+                            Label("Not found", systemImage: "xmark.circle").foregroundStyle(.red)
+                        }
+                    }
+                    TextField("Location", text: $prefs.copilotPath, prompt: Text("Automatic"))
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Model", text: $prefs.copilotModel, prompt: Text("Copilot's default, e.g. claude-haiku-4.5"))
+                        .textFieldStyle(.roundedBorder)
+                    TestSpeedRow(mode: .copilotCLI)
+                    Text("Uses your GitHub Copilot subscription through GitHub's official command-line tool. Install it with “brew install --cask copilot-cli”, then run “copilot login” once in Terminal. It starts a new process for every request, so it's a few seconds slower than an API. Runs with no tools: it can't run commands or change files.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            if uses(.localServer) {
+                Section("Local server (OpenAI-compatible)") {
+                    TextField("Address", text: $prefs.localServerURL, prompt: Text(OpenAIChat.defaultBaseURL))
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Key", text: $prefs.localServerKey, prompt: Text(OpenAIChat.defaultAPIKey))
+                        .textFieldStyle(.roundedBorder)
+                    HStack {
+                        Picker("Model", selection: $prefs.localServerModel) {
+                            Text("Server default").tag("")
+                            if !prefs.localServerModel.isEmpty, !serverModels.contains(prefs.localServerModel) {
+                                Text(prefs.localServerModel).tag(prefs.localServerModel)
+                            }
+                            ForEach(serverModels, id: \.self) { Text($0).tag($0) }
+                        }
+                        Button("Refresh") { refreshModels() }
+                    }
+                    if let serverModelsError {
+                        Label(serverModelsError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                    }
+                    TestSpeedRow(mode: .localServer)
+                    Text("For a local bridge such as Kobashi, which forwards requests to your GitHub Copilot subscription. Start it first; the defaults match Kobashi (address \(OpenAIChat.defaultBaseURL), key \(OpenAIChat.defaultAPIKey)).")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
 
             Section {
-                Picker("Written by", selection: $prefs.promptEngine) {
-                    Text("Claude (best structure)").tag(CleanupMode.claude)
-                    Text("On-device (Apple Intelligence)").tag(CleanupMode.local)
-                }
-                .pickerStyle(.radioGroup)
-                if prefs.promptEngine == .claude, !hasSavedKey {
-                    Label("Add your Anthropic API key in the Claude section above to use Claude.",
-                          systemImage: "key").font(.caption).foregroundStyle(.orange)
-                }
-                if prefs.promptEngine == .local, let reason = AppleFoundationCleanup.unavailableReason {
-                    Label(reason, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-                }
                 DisclosureGroup("Example") {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("You say:").font(.caption).foregroundStyle(.secondary)
@@ -495,16 +539,57 @@ private struct CleanupSettings: View {
                     }
                     .padding(.top, 4)
                 }
-                if let notice = controller.promptNotice {
-                    Label(notice, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
-                }
             } header: {
                 Text("Prompt mode")
             } footer: {
-                Text("Follows Anthropic's prompting best practices: clear instructions, reasons kept with each rule, one XML tag per kind of content, and nothing added that you didn't say. With Claude, vague requests also get an Enhanced version: the HUD offers Faithful or Enhanced (⌥1 / ⌥2, ⌥Space to compare) and pastes Faithful after 5 seconds. Uses the Claude model chosen above.")
+                Text("Follows Anthropic's prompting best practices: clear instructions, reasons kept with each rule, one XML tag per kind of content, and nothing added that you didn't say. With Claude, Copilot CLI or a local server, vague requests also get an Enhanced version: the HUD offers Faithful or Enhanced (⌥1 / ⌥2, ⌥Space to compare) and pastes Faithful after 5 seconds.")
             }
         }
         .formStyle(.grouped)
+        .onAppear { if prefs.promptEngine == .off { prefs.promptEngine = .claude } }
+    }
+
+    private func refreshModels() {
+        serverModelsError = nil
+        Task {
+            do {
+                serverModels = try await controller.fetchLocalServerModels()
+                if serverModels.isEmpty { serverModelsError = "The server didn't list any models." }
+            } catch {
+                serverModels = []
+                serverModelsError = "Couldn't reach the server: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+/// "Test speed" for one provider: runs a sample cleanup and shows the time and result.
+private struct TestSpeedRow: View {
+    @Environment(AppController.self) private var controller
+    let mode: CleanupMode
+    @State private var result: String?
+    @State private var running = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Button(running ? "Testing…" : "Test speed") {
+                running = true
+                result = nil
+                Task {
+                    result = await controller.testProvider(mode)
+                    running = false
+                }
+            }
+            .disabled(running)
+            if running { ProgressView().controlSize(.small) }
+            if let result {
+                Text(result)
+                    .font(.caption)
+                    .foregroundStyle(result.hasPrefix("✓") ? Color.secondary : Color.orange)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+        }
     }
 }
 
@@ -685,26 +770,48 @@ private struct BuildSetupView: View {
                      : "Without a Build key, the prompt key asks “Build this in Figma?” when Figma is in front.")
             }
 
-            Section("Claude Code") {
-                LabeledContent("Status") {
-                    if let detectedClaude {
-                        Label("Found at \(detectedClaude)", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    } else {
-                        Label("Not found", systemImage: "xmark.circle").foregroundStyle(.red)
-                    }
+            Section {
+                Picker("Agent", selection: $prefs.buildAgent) {
+                    ForEach(BuildAgent.allCases) { Text($0.label).tag($0) }
                 }
-                TextField("Location", text: $prefs.claudePath, prompt: Text("Automatic (~/.local/bin/claude)"))
-                    .textFieldStyle(.roundedBorder)
-                Picker("Model", selection: $prefs.figmaModel) {
-                    Text("Sonnet (recommended)").tag("sonnet")
-                    Text("Opus (best, uses limits fastest)").tag("opus")
-                    Text("Haiku (fastest)").tag("haiku")
-                    Text("My Claude Code default").tag("")
+                if prefs.buildAgent == .claudeCode {
+                    LabeledContent("Status") {
+                        if let detectedClaude {
+                            Label("Found at \(detectedClaude)", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        } else {
+                            Label("Not found", systemImage: "xmark.circle").foregroundStyle(.red)
+                        }
+                    }
+                    TextField("Location", text: $prefs.claudePath, prompt: Text("Automatic (~/.local/bin/claude)"))
+                        .textFieldStyle(.roundedBorder)
+                    Picker("Model", selection: $prefs.figmaModel) {
+                        Text("Sonnet (recommended)").tag("sonnet")
+                        Text("Opus (best, uses limits fastest)").tag("opus")
+                        Text("Haiku (fastest)").tag("haiku")
+                        Text("My Claude Code default").tag("")
+                    }
+                } else {
+                    let copilot = ExecutableLocator.find("copilot", preferred: prefs.copilotPath)
+                    LabeledContent("Status") {
+                        if let copilot {
+                            Label("Found at \(copilot)", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        } else {
+                            Label("Not found", systemImage: "xmark.circle").foregroundStyle(.red)
+                        }
+                    }
+                    TextField("Location", text: $prefs.copilotPath, prompt: Text("Automatic"))
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Model", text: $prefs.buildCopilotModel, prompt: Text("Copilot's default, e.g. claude-sonnet-4.5"))
+                        .textFieldStyle(.roundedBorder)
+                    Text("Builds use your GitHub Copilot subscription. One-time setup in Terminal: run “copilot login”, then add your Figma MCP server to Copilot CLI with the same name as below (e.g. figma-remote) and sign in to Figma. Progress steps may be less detailed than with Claude Code; the result still appears in Build history.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 TextField("Allowed tools", text: $prefs.figmaAllowedTools, prompt: Text("mcp__figma-remote"))
                     .textFieldStyle(.roundedBorder)
-                Text("Which MCP servers a build may use, comma-separated, as mcp__ plus the name from `claude mcp list`. Add mcp__fluentui to let builds look up Fluent UI components. Shell commands and file edits are always blocked.")
+                Text("Which MCP servers a build may use, comma-separated, as mcp__ plus the server name (e.g. mcp__figma-remote). Add mcp__fluentui to let builds look up Fluent UI components. Shell commands and file edits are always blocked.")
                     .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                Text("Agent")
             }
 
         }
